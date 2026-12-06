@@ -45,7 +45,8 @@ public partial class UpdateService
                 dependencyChanges.Add((obsolete, "<移除>", desktop["dependencies"]![obsolete]!.GetValue<string>()));
             }
 
-        var webBundles = web["dsh"]!["profile"]!["bundles"]!.AsArray().Select(node => node!.GetValue<string>()).ToList();
+        var webBundles = web["dsh"]!["profile"]!["bundles"]!.AsArray().Select(node => node!.GetValue<string>())
+            .Where(name => name != "@deepseek-ai/dsh-cua-bundle").ToList();
         var bundles = new JsonArray { "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app" };
         var bundleChanges = new List<(string, string, string)>();
         foreach (var bundle in webBundles.Where(name => !bundles.Any(node => node!.GetValue<string>() == name)))
@@ -59,6 +60,18 @@ public partial class UpdateService
         return new(desktop, SanitizeDesktopPatch(File.ReadAllText(Path.Combine(webDirectory, "cordis.patch.yml"))), dependencyChanges, bundleChanges);
     }
 
+    // 仅限 web 的 overlay patch 条目 id：同步到桌面版时整体剔除。
+    // cua-*：Computer Use 组合包的 Windows 提供方（dsh-cua-windows）只随 0.2.3 内核分发，
+    // 桌面 0.2.2 的组合包仅含 macOS 实现；官方桌面 feed 升到 0.2.3+ 后应移除这些 id。
+    static readonly string[] WebOnlyPatchIds =
+    {
+        "web-ui-remote-web-ui",
+        "cua-provider-registry",
+        "cua-macos",
+        "cua-windows",
+        "ui-cua",
+    };
+
     internal static string SanitizeDesktopPatch(string source)
     {
         var stream = new YamlStream();
@@ -69,7 +82,7 @@ public partial class UpdateService
         {
             var entry = entries.Children[index] as YamlMappingNode;
             var id = PluginLock.Child(entry, "id") as YamlScalarNode;
-            if (id != null && id.Value == "web-ui-remote-web-ui") entries.Children.RemoveAt(index);
+            if (id != null && WebOnlyPatchIds.Contains(id.Value)) entries.Children.RemoveAt(index);
         }
         using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
         stream.Save(writer, false);

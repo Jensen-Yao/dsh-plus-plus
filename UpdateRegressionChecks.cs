@@ -118,7 +118,7 @@ public static partial class SelfCheck
             "git-plugin":"github:owner/repo#v1.0.0",
             "shared-plugin":"1.0.0"
           },
-          "dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","range-plugin","git-plugin"]}}
+          "dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@deepseek-ai/dsh-cua-bundle","range-plugin","git-plugin"]}}
         }
         """);
         File.WriteAllText(Path.Combine(syncDesktop, "package.json"), """
@@ -133,6 +133,14 @@ public static partial class SelfCheck
           config:
             plugin: '@linxin666/dsh-remote-web-ui'
             autoTunnel: true
+        - id: cua-provider-registry
+          name: '@deepseek-ai/dsh-computer-use'
+        - id: cua-windows
+          name: '@deepseek-ai/dsh-cua-windows'
+          config:
+            agentPreset: ptc
+        - id: ui-cua
+          name: '@deepseek-ai/dsh-cua'
         - id: ui-theme
           name: "@deepseek-ai/dsh-client-ui-theme"
           config:
@@ -151,6 +159,10 @@ public static partial class SelfCheck
             { "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "range-plugin", "git-plugin" }));
         check("desktop sync removes web-only remote tunnel patch but keeps user patches",
             !syncPlan.Patch.Contains("web-ui-remote-web-ui") && syncPlan.Patch.Contains("ui-theme"));
+        check("desktop sync strips web-only cua entries and bundle for kernels without the Windows provider",
+            !syncPlan.Patch.Contains("cua-provider-registry") && !syncPlan.Patch.Contains("cua-windows")
+            && !syncPlan.Patch.Contains("ui-cua") && !syncPlan.Patch.Contains("dsh-cua")
+            && !syncPlan.Manifest["dsh"]!["profile"]!["bundles"]!.AsArray().Any(node => node!.GetValue<string>().Contains("cua")));
         var kernelPlan = UpdateService.BuildDesktopSyncPlan(syncWeb, syncDesktop,
             new Dictionary<string, (string, string, bool, string)> { ["range-plugin"] = ("1.1.0", "（桌面内核兼容上限）", false, "") });
         var kernelDependencies = kernelPlan.Manifest["dependencies"]!.AsObject();
