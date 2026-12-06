@@ -1,3 +1,7 @@
+# 3.8.6 · 2026-12-07
+
+- 桌面同步隔离 web-only 的 Computer Use 条目：`cua-provider-registry` / `cua-macos` / `cua-windows` / `ui-cua` 四个 overlay patch 条目与 `@deepseek-ai/dsh-cua-bundle` 的 bundle 登记不再投影到桌面 profile——Windows 提供方 `dsh-cua-windows` 只随 0.2.3 内核分发，桌面 0.2.2 的组合包仅含 macOS 实现；官方桌面 feed 升到 0.2.3+ 后移除该隔离。
+- 验证：132 项自检通过（+1：cua 条目与 bundle 均不进入桌面同步投影）。
 # 3.8.5 · 2026-11-27
 
 - 命令行新增 `--plugin-update <插件名> [profile]`（按当前声明解析目标：Git 浮动拉最新提交、npm 范围装范围内最高）与 `--recover`（恢复中断的维护任务），结果分别写入 plugin-update-result.txt / recover-result.txt。
