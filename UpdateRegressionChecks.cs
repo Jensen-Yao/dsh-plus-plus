@@ -156,13 +156,13 @@ public static partial class SelfCheck
         check("desktop sync plans obsolete external dependency removal", syncPlan.DependencyChanges.Any(change => change.Name == "obsolete-plugin" && change.Web == "<移除>"));
         check("desktop sync preserves official shell bundles then web community bundles",
             syncPlan.Manifest["dsh"]!["profile"]!["bundles"]!.AsArray().Select(node => node!.GetValue<string>()).SequenceEqual(new[]
-            { "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "range-plugin", "git-plugin" }));
+            { "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-cua-bundle", "range-plugin", "git-plugin" }));
         check("desktop sync removes web-only remote tunnel patch but keeps user patches",
             !syncPlan.Patch.Contains("web-ui-remote-web-ui") && syncPlan.Patch.Contains("ui-theme"));
-        check("desktop sync strips web-only cua entries and bundle for kernels without the Windows provider",
-            !syncPlan.Patch.Contains("cua-provider-registry") && !syncPlan.Patch.Contains("cua-windows")
-            && !syncPlan.Patch.Contains("ui-cua") && !syncPlan.Patch.Contains("dsh-cua")
-            && !syncPlan.Manifest["dsh"]!["profile"]!["bundles"]!.AsArray().Any(node => node!.GetValue<string>().Contains("cua")));
+        check("desktop sync projects cua entries and bundle now that desktop ships the Windows provider",
+            syncPlan.Patch.Contains("cua-provider-registry") && syncPlan.Patch.Contains("cua-windows")
+            && syncPlan.Patch.Contains("ui-cua")
+            && syncPlan.Manifest["dsh"]!["profile"]!["bundles"]!.AsArray().Any(node => node!.GetValue<string>() == "@deepseek-ai/dsh-cua-bundle"));
         var kernelPlan = UpdateService.BuildDesktopSyncPlan(syncWeb, syncDesktop,
             new Dictionary<string, (string, string, bool, string)> { ["range-plugin"] = ("1.1.0", "（桌面内核兼容上限）", false, "") });
         var kernelDependencies = kernelPlan.Manifest["dependencies"]!.AsObject();
