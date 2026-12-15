@@ -404,6 +404,22 @@ public sealed class DesktopService
                 catch (InvalidOperationException) { /* A parent may already have ended this child. */ }
             }
             foreach (var process in processes) await process.WaitForExitAsync();
+            // 官方桌面版的更新器/崩溃处理器可能在快照之后补拉进程，残留会让随后的启动误判“已在运行”。
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < deadline)
+            {
+                var stragglers = OwnedProcesses().ToList();
+                if (stragglers.Count == 0) break;
+                foreach (var straggler in stragglers)
+                {
+                    try { if (!straggler.HasExited) straggler.Kill(true); }
+                    catch (InvalidOperationException) { }
+                }
+                try { await Task.WhenAll(stragglers.Where(item => !item.HasExited).Select(item => item.WaitForExitAsync())); }
+                catch (AggregateException) { }
+                foreach (var straggler in stragglers) straggler.Dispose();
+                await Task.Delay(300);
+            }
             log?.Invoke($"桌面版已停止，共结束 {processes.Count} 个进程。");
             return (true, "桌面版已停止。");
         }

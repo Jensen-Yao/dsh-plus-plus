@@ -163,6 +163,28 @@ public static partial class SelfCheck
             syncPlan.Patch.Contains("cua-provider-registry") && syncPlan.Patch.Contains("cua-windows")
             && syncPlan.Patch.Contains("ui-cua")
             && syncPlan.Manifest["dsh"]!["profile"]!["bundles"]!.AsArray().Any(node => node!.GetValue<string>() == "@deepseek-ai/dsh-cua-bundle"));
+        var deduped = UpdateService.SanitizeDesktopPatch("""
+        - id: shared
+          name: first-package
+        - id: other
+          name: other-package
+        - id: shared
+          name: second-package
+        """);
+        check("desktop sync patch projection drops duplicate ids keeping the first occurrence",
+            deduped.Contains("first-package") && !deduped.Contains("second-package")
+            && deduped.Split('\n').Count(line => line.Trim().StartsWith("- id:")) == 2);
+        var normalized = UpdateService.NormalizePatchEntries("""
+        - id: a
+          disabled: true
+        ...
+        - id: b
+          name: pkg
+        - id: a
+          name: dup
+        """);
+        check("patch normalization strips stray separators and duplicate ids",
+            !normalized.Contains("...") && normalized.Contains("disabled: true") && !normalized.Contains("dup") && normalized.Contains("name: pkg"));
         var kernelPlan = UpdateService.BuildDesktopSyncPlan(syncWeb, syncDesktop,
             new Dictionary<string, (string, string, bool, string)> { ["range-plugin"] = ("1.1.0", "（桌面内核兼容上限）", false, "") });
         var kernelDependencies = kernelPlan.Manifest["dependencies"]!.AsObject();

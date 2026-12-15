@@ -72,15 +72,62 @@ public partial class UpdateService
         using var reader = new StringReader(source);
         stream.Load(reader);
         if (stream.Documents.Count != 1 || stream.Documents[0].RootNode is not YamlSequenceNode entries) return "[]\n";
+        RemoveWebOnlyEntries(entries);
+        RemoveDuplicateIds(entries);
+        using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+        stream.Save(writer, false);
+        return StripTrailingDocumentEnd(writer.ToString());
+    }
+
+    static void RemoveWebOnlyEntries(YamlSequenceNode entries)
+    {
         for (var index = entries.Children.Count - 1; index >= 0; index--)
         {
             var entry = entries.Children[index] as YamlMappingNode;
             var id = PluginLock.Child(entry, "id") as YamlScalarNode;
             if (id != null && WebOnlyPatchIds.Contains(id.Value)) entries.Children.RemoveAt(index);
         }
+    }
+
+    /// <summary>按 id 去重（保留先出现的条目）。官方桌面端与同步回流都会追加条目，可能与其已有条目撞 id。</summary>
+    static void RemoveDuplicateIds(YamlSequenceNode entries)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var duplicates = new List<int>();
+        for (var index = 0; index < entries.Children.Count; index++)
+        {
+            var id = EntryId(entries.Children[index]);
+            if (id.Length == 0 || !seen.Add(id)) duplicates.Add(index);
+        }
+        for (var offset = duplicates.Count - 1; offset >= 0; offset--) entries.Children.RemoveAt(duplicates[offset]);
+    }
+
+    /// <summary>清洗 overlay patch 文本：去掉官方回流/市场追加遗留的孤立文档分隔符，并按 id 去重（保留先出现的）。写入任何一端前调用。</summary>
+    internal static string NormalizePatchEntries(string source)
+    {
+        var lines = (source ?? "").Split('\n').Where(line => line.Trim() != "...").ToList();
+        var stream = new YamlStream();
+        try
+        {
+            using var reader = new StringReader(string.Join("\n", lines));
+            stream.Load(reader);
+        }
+        catch (YamlDotNet.Core.YamlException)
+        {
+            return source; // 其他语法损坏不动文件，交给诊断页处理
+        }
+        if (stream.Documents.Count != 1 || stream.Documents[0].RootNode is not YamlSequenceNode entries) return source;
+        RemoveDuplicateIds(entries);
         using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
         stream.Save(writer, false);
-        return writer.ToString().TrimEnd() + "\n";
+        return StripTrailingDocumentEnd(writer.ToString());
+    }
+
+    /// <summary>YamlDotNet Save 会在单文档末尾输出 "..." 文档结束标记；官方端随后在其后追加条目会变成多文档损坏。写出前一律去掉。</summary>
+    static string StripTrailingDocumentEnd(string text)
+    {
+        var trimmed = text.TrimEnd();
+        return trimmed.EndsWith("...") ? trimmed[..^3].TrimEnd() + "\n" : trimmed + "\n";
     }
 
     static string SnapshotPath => Path.Combine(AppConfig.ConfigDir, "desktop-sync-snapshot.yml");
@@ -105,7 +152,7 @@ public partial class UpdateService
         stream.Documents.Add(new YamlDocument(sequence));
         using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
         stream.Save(writer, false);
-        return writer.ToString().TrimEnd() + "\n";
+        return StripTrailingDocumentEnd(writer.ToString());
     }
 
     static bool SameEntry(YamlNode left, YamlNode right)
@@ -183,8 +230,18 @@ public partial class UpdateService
             Log($"同步目标 {entry.Key} → {entry.Value.target} {entry.Value.note}");
         var webPatchPath = Path.Combine(web.Dir, "cordis.patch.yml");
         var desktopPatchPath = Path.Combine(desktop.Dir, "cordis.patch.yml");
+        var webPatchText = await File.ReadAllTextAsync(webPatchPath, cancellation);
+        var normalizedWeb = NormalizePatchEntries(webPatchText);
+        if (normalizedWeb != webPatchText)
+        {
+            var healBackup = webPatchPath + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            File.Copy(webPatchPath, healBackup, true);
+            await File.WriteAllTextAsync(webPatchPath, normalizedWeb, cancellation);
+            webPatchText = normalizedWeb;
+            Log("已清洗 web patch（孤立分隔符/重复条目），备份：" + healBackup);
+        }
         var snapshot = File.Exists(SnapshotPath) ? await File.ReadAllTextAsync(SnapshotPath, cancellation) : null;
-        var (merged, mergeNotes) = MergePatchEntries(snapshot, await File.ReadAllTextAsync(webPatchPath, cancellation),
+        var (merged, mergeNotes) = MergePatchEntries(snapshot, webPatchText,
             await File.ReadAllTextAsync(desktopPatchPath, cancellation));
         var desktopPatch = SanitizeDesktopPatch(merged);
         var preview = BuildDesktopSyncPlan(web.Dir, desktop.Dir, targets);
@@ -201,7 +258,7 @@ public partial class UpdateService
             {
                 var webBackup = webPatchPath + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                 File.Copy(webPatchPath, webBackup, true);
-                File.WriteAllText(webPatchPath, merged);
+                File.WriteAllText(webPatchPath, NormalizePatchEntries(merged));
                 Log("桌面端 patch 改动已回流 web，备份：" + webBackup);
             }
             File.WriteAllText(Path.Combine(desktop.Dir, "package.json"), plan.Manifest.ToJsonString() + Environment.NewLine);
