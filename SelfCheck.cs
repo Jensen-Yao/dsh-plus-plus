@@ -82,8 +82,9 @@ public static partial class SelfCheck
             && rangeLimited.Description.Contains("声明内最高：0.4.16") && rangeLimited.Description.Contains("远端最新：0.5.0")
             && rangeLimited.Description.Contains("「升级到最新」"));
         var versionPinned = new PluginItem { Name = "modlens", Spec = "3.27.3", Installed = "3.27.3", Latest = "3.28.0", TargetVersion = "3.27.3" };
-        Check("pinned npm version is fixed, not range-limited", versionPinned.IsPinned && !versionPinned.DeclarationRestricted
-            && versionPinned.Description.Contains("版本已固定"));
+        Check("pinned npm version joins batch updates instead of staying fixed", versionPinned.IsPinned && !versionPinned.DeclarationRestricted
+            && !versionPinned.CanUpdate && versionPinned.CanSelect && versionPinned.AdvanceDeclaration == "^3.28.0"
+            && versionPinned.Description.Contains("「更新所选」"));
         Check("git tag pin is not treated as npm pin", !pinnedAdvance.IsPinned);
         Check("floating declaration is derived from the remote version", UpdateService.FloatingSpec("^0.4.16", "0.5.0") == "^0.5.0"
             && UpdateService.FloatingSpec("npm:alias@^1.0.0", "1.2.0") == "npm:alias@^1.2.0");
@@ -96,6 +97,75 @@ public static partial class SelfCheck
             && UpdateService.SatisfiesRange("2.0.0", "1.x") == false && UpdateService.SatisfiesRange("1.9.9", "1.x") == true);
         Check("unparsable kernel ranges stay unknown instead of blocking", UpdateService.SatisfiesRange("1.0.0", "workspace:^") == null
             && UpdateService.SatisfiesRange("1.0.0", "") == true);
+        Check("kernel ranges follow DSH's prerelease-aware semver",
+            UpdateService.SatisfiesRange("0.4.0-rc.2", ">=0.4.0-rc.2") == true
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.3.0-rc.4") == true
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.1.0-rc.7") == true
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.1.6-alpha.2 <0.5.0") == true
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.2.1-rc.5 <1.0.0-0") == true
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", "^0.4.0-alpha.0") == true
+            && UpdateService.SatisfiesRange("0.3.0-rc.4", "^0.3.0-alpha.0") == true
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.2.2-rc.3 <0.3.1") == false
+            && UpdateService.SatisfiesRange("0.4.0-rc.2", ">=0.2.2-rc.3 <0.4.0-rc.2") == false
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.4.0-rc.2") == false
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", "^0.3.0-rc.1") == false
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.4.0") == false
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", "^0.4.0") == false
+            && UpdateService.SatisfiesRange("0.4.0-rc.1", "0.x") == true
+            && UpdateService.SatisfiesRange("1.0.0", ">=0.4.0-rc.2") == true);
+        Check("range bounds match DSH for partial versions, spaces and build metadata",
+            UpdateService.SatisfiesRange("0.4.0-rc.1", ">=0.4") == true && UpdateService.SatisfiesRange("0.5.0-alpha.1", "^0.4") == false
+            && UpdateService.SatisfiesRange("0.5.0-alpha.1", "^0.4.42") == false && UpdateService.SatisfiesRange("0.4.42", "^0.4.41") == true
+            && UpdateService.SatisfiesRange("1.2.3", "= 1.2.3") == true && UpdateService.SatisfiesRange("1.2.3", ">=1.2.3+build.1") == true
+            && UpdateService.SatisfiesRange("1.9.9", "1.2.3 - 2.0.0") == true && UpdateService.SatisfiesRange("2.0.1", "1.2.3 - 2.0.0") == false
+            && UpdateService.SatisfiesRange("0.4.0-rc", "0.4.0-rc.1") == false);
+        Check("kernel requirements are read the way DSH reads them",
+            UpdateService.DescribeKernelRequirements(UpdateService.ParseKernelRequirements(JsonDocument.Parse(
+                """{"engines":{"node":">=22","dsh":">=0.4.0-rc.2"},"peerDependencies":{"@deepseek-ai/dsh":"^0.1.0"}}""").RootElement)) == ">=0.4.0-rc.2"
+            && UpdateService.DescribeKernelRequirements(UpdateService.ParseKernelRequirements(JsonDocument.Parse(
+                """{"peerDependencies":{"@deepseek-ai/dsh-agent":"0.4.0-rc.2","@deepseek-ai/dsh-session":"0.4.0-rc.2","react":"^18.2.0"}}""").RootElement)) == "0.4.0-rc.2（2 项依赖）"
+            && UpdateService.DescribeKernelRequirements(UpdateService.ParseKernelRequirements(JsonDocument.Parse(
+                """{"peerDependencies":{"@deepseek-ai/dsh":"^0.3.0-alpha.0"}}""").RootElement)) == "^0.3.0-alpha.0"
+            && UpdateService.DescribeKernelRequirements(UpdateService.ParseKernelRequirements(JsonDocument.Parse(
+                """{"dsh":{"engines":{"dsh":">=0.4.0-rc.2"}}}""").RootElement)) == ">=0.4.0-rc.2"
+            && UpdateService.ParseKernelRequirements(JsonDocument.Parse("""{"engines":{"node":">=22"},"peerDependencies":{"@deepseek-ai/dsh-x":"1.0.0"}}""").RootElement)
+                .Select(requirement => requirement.Source + " " + requirement.Range).Single() == "@deepseek-ai/dsh-x 1.0.0"
+            && UpdateService.ParseKernelRequirements(JsonDocument.Parse("""{"engines":{"node":">=22","dsh":">=0.4.0-rc.2"},"peerDependencies":{"@deepseek-ai/dsh-x":"1.0.0"}}""").RootElement)
+                .Select(requirement => requirement.Source).Single() == "engines.dsh");
+        Check("kernel gate matches DSH on prerelease kernels",
+            UpdateService.EvaluateKernelRequirements("0.4.0-rc.2", new[] { new UpdateService.KernelRequirement("@deepseek-ai/dsh-agent", "0.4.0-rc.1") }) == false
+            && UpdateService.EvaluateKernelRequirements("0.4.0-rc.1", new[] { new UpdateService.KernelRequirement("engines.dsh", ">=0.2.2-rc.3 <0.3.1") }) == false
+            && UpdateService.EvaluateKernelRequirements("0.4.0-rc.2", new[] { new UpdateService.KernelRequirement("@deepseek-ai/dsh-agent", "0.4.0-rc.2") }) == true
+            && UpdateService.EvaluateKernelRequirements("0.4.0-rc.2", new List<UpdateService.KernelRequirement>()) == null);
+        var exemptDir = Path.Combine(Path.GetTempPath(), "dshpp-exempt-" + Guid.NewGuid().ToString("N"));
+        var lockedDir = Path.Combine(Path.GetTempPath(), "dshpp-kernellocked-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(exemptDir);
+            File.WriteAllText(Path.Combine(exemptDir, "compatibility.json"), """{"bridge-browser@0.0.7":["0.4.0-rc.1","0.4.0-rc.2"]}""");
+            Check("granted exact-version exemptions satisfy the kernel gate",
+                UpdateService.IsKernelExempt(exemptDir, "bridge-browser", "0.0.7", "0.4.0-rc.2")
+                && !UpdateService.IsKernelExempt(exemptDir, "bridge-browser", "0.0.8", "0.4.0-rc.2")
+                && !UpdateService.IsKernelExempt(exemptDir, "bridge-browser", "0.0.7", "0.4.0-rc.3")
+                && UpdateService.EvaluateKernelRequirement("0.4.0-rc.2", new[] { new UpdateService.KernelRequirement("engines.dsh", "^0.3.0-rc.1") },
+                    exemptDir, "bridge-browser", "0.0.7") == true);
+            Directory.CreateDirectory(Path.Combine(lockedDir, "node_modules", "@deepseek-ai", "dsh-client-ui-sidechat"));
+            Directory.CreateDirectory(Path.Combine(lockedDir, "node_modules", "@deepseek-ai", "dsh-client-store"));
+            File.WriteAllText(Path.Combine(lockedDir, "package.json"),
+                """{"dependencies":{"@deepseek-ai/dsh-client-ui-sidechat":"0.4.0-rc.1","@deepseek-ai/dsh-client-store":"0.2.2-rc.1"}}""");
+            File.WriteAllText(Path.Combine(lockedDir, "node_modules", "@deepseek-ai", "dsh-client-ui-sidechat", "package.json"),
+                """{"name":"@deepseek-ai/dsh-client-ui-sidechat","version":"0.4.0-rc.1","peerDependencies":{"@deepseek-ai/dsh-agent":"0.4.0-rc.1"}}""");
+            File.WriteAllText(Path.Combine(lockedDir, "node_modules", "@deepseek-ai", "dsh-client-store", "package.json"),
+                """{"name":"@deepseek-ai/dsh-client-store","version":"0.2.2-rc.1"}""");
+            var locked = UpdateService.KernelLockedOfficialPackages(lockedDir, "0.4.0-rc.2");
+            Check("packages that must match the kernel are detected after a kernel upgrade",
+                locked.Count == 1 && locked[0].Name == "@deepseek-ai/dsh-client-ui-sidechat" && locked[0].Installed == "0.4.0-rc.1"
+                && UpdateService.KernelLockedOfficialPackages(lockedDir, "0.4.0-rc.1").Count == 0);
+        }
+        finally { try { Directory.Delete(exemptDir, true); } catch { } try { Directory.Delete(lockedDir, true); } catch { } }
+        Check("aggregate children stay with their entry and are never selected directly",
+            !new PluginItem { Name = "child", Spec = "0.4.41", Installed = "0.4.41", Latest = "0.4.42", OwnerName = "entry" }.CanSelect
+            && UpdateService.AdvanceSpec(new PluginItem { Name = "git-plugin", Spec = "github:owner/repo#v1.0.0", Latest = "v1.1.0" }) == "github:owner/repo#v1.1.0");
         var overlayFixture = Path.Combine(Path.GetTempPath(), "dshpp-overlay-" + Guid.NewGuid().ToString("N"));
         try
         {

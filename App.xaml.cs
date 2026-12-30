@@ -109,6 +109,7 @@ public partial class App : Application
             using var service = new DshService(config);
             var updates = new UpdateService(config, service);
             var profileName = e.Args.Length > 2 ? e.Args[2] : "web";
+            var pin = e.Args.Length > 3 && e.Args[3] == "pin";
             var result = System.Threading.Tasks.Task.Run(async () =>
             {
                 var profile = updates.Profiles().FirstOrDefault(item => item.Name == profileName);
@@ -119,7 +120,7 @@ public partial class App : Application
                 if (plugin.CheckError.Length > 0) return (ok: false, msg: "远端检查失败：" + plugin.CheckError);
                 if (string.IsNullOrWhiteSpace(plugin.Latest) || !UpdateService.IsExactVersion(plugin.Latest.TrimStart('v', 'V')))
                     return (ok: false, msg: "远端未返回有效最新版本：" + plugin.Latest);
-                return await updates.UpdatePluginsAsync(new[] { plugin }, explicitSpec: plugin.Latest);
+                return await updates.UpdatePluginsAsync(new[] { plugin }, explicitSpec: pin ? plugin.Latest.TrimStart('v', 'V') : null, advance: !pin);
             }).GetAwaiter().GetResult();
             System.IO.Directory.CreateDirectory(AppConfig.ConfigDir);
             System.IO.File.WriteAllText(System.IO.Path.Combine(AppConfig.ConfigDir, "plugin-update-result.txt"),

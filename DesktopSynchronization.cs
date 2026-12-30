@@ -15,6 +15,10 @@ public partial class UpdateService
         var web = JsonNode.Parse(File.ReadAllText(Path.Combine(webDirectory, "package.json"))).AsObject();
         var desktop = JsonNode.Parse(File.ReadAllText(Path.Combine(desktopDirectory, "package.json"))).AsObject();
         var dependencies = new JsonObject();
+        // 官方包（@deepseek-ai/*）跟随各自的内核：桌面端已有的声明原样保留，既不从 web 投影，也不因为 web 没有而删除。
+        foreach (var official in desktop["dependencies"]?.AsObject() ?? new JsonObject())
+            if (official.Key.StartsWith("@deepseek-ai/", StringComparison.Ordinal) && official.Value?.GetValueKind() == JsonValueKind.String)
+                dependencies[official.Key] = official.Value!.GetValue<string>();
         var dependencyChanges = new List<(string, string, string)>();
         foreach (var dependency in web["dependencies"]!.AsObject())
         {
@@ -318,9 +322,9 @@ public partial class UpdateService
             var reference = NpmReference(plugin.Name, plugin.Spec).Name;
             if (!string.IsNullOrWhiteSpace(runtime))
             {
-                var requirement = await QueryKernelRequirementAsync(reference, desired, web.Dir, cancellation);
-                Log($"内核要求核对 {plugin.Name}@{desired} → 要求「{requirement}」/ 桌面 runtime {runtime}");
-                if (SatisfiesRange(runtime, requirement) == false)
+                var requirements = await QueryKernelRequirementsAsync(reference, desired, web.Dir, cancellation);
+                Log($"内核要求核对 {plugin.Name}@{desired} → 要求「{DescribeKernelRequirements(requirements)}」/ 桌面 runtime {runtime}");
+                if (EvaluateKernelRequirement(runtime, requirements, web.Dir, plugin.Name, desired) == false)
                 {
                     var fallback = await LatestKernelCompatibleVersionAsync(plugin.Name, desired, runtime, web.Dir, cancellation);
                     Log("不满足，候选兼容版本：" + (fallback.Length > 0 ? fallback : "无"));
@@ -357,8 +361,8 @@ public partial class UpdateService
             .OrderByDescending(version => version, Comparer<string>.Create(CompareVersions)).Take(6).ToList();
         foreach (var candidate in candidates)
         {
-            var requirement = await QueryKernelRequirementAsync(reference.Name, candidate, directory, cancellation);
-            if (requirement.Length == 0 || SatisfiesRange(runtime, requirement) == true) return candidate;
+            var requirements = await QueryKernelRequirementsAsync(reference.Name, candidate, directory, cancellation);
+            if (requirements.Count == 0 || EvaluateKernelRequirements(runtime, requirements) == true) return candidate;
         }
         return "";
     }

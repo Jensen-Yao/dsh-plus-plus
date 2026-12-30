@@ -1,3 +1,13 @@
+# 3.8.7 - 2026-12-30
+
+- 插件更新不再把版本钉死：固定在精确版本的插件只要有新版就能勾选，「更新所选」一键升级到远端最新，npm 插件的声明同时改为 `^` 浮动范围；命令行 `--plugin-latest <插件名> [profile]` 默认同样写浮动声明（第 4 个参数写 `pin` 才固定）。单个插件的「升级到最新」弹窗保留，仍可自选固定或浮动。
+- 内核要求判断与 DSH 对齐：semver 范围改用内核的预发布规则（`0.4.0-rc.2` 满足 `>=0.4.0-rc.2`、`>=0.3.0-rc.4`），不再把预发布内核误判成不满足；1173 组「版本 × 范围」用例与内核自带的 semver 结果一致。
+- 内核要求的读取同内核一致：顶层 `engines.dsh` 存在时单独生效，否则核对全部 `@deepseek-ai/dsh*` peer（此前只看 `@deepseek-ai/dsh` 与 `dsh.engines.dsh`，会漏掉 sidechat 这类对内核有精确依赖的包）；`dsh.engines.dsh` 仍作为作者声明一并核对。
+- 已用 `dsh plugin allow-version` 豁免的精确版本视为满足内核要求：更新与「从 Web 同步配置」都不再拦截它，也不会把它降级到旧版。
+- 内核升级后，必须与内核同版的官方包自动跟进：web 端在内核更新的伴随包同步里、桌面端在官方安装器跑完后（应用停止状态下）把 sidechat 这类包升到新内核版本；npm 没有对应版本时保留并说明。此前内核升级后 sidechat 停在旧版，会被内核跳过。
+- 「从 Web 同步配置」保留桌面 profile 自己的官方依赖（`@deepseek-ai/*`），不再因为 web 没有声明而冲掉，修复同步后 sidechat bundle 被跳过的问题。
+- 验证：144 项自检通过（+10：预发布范围、边界写法、要求读取、内核门槛与豁免、同版官方包检测、固定插件可勾选、同步保留官方依赖，以及「升级到最新写浮动声明」的端到端流程）。
+
 # 3.8.6 · 2026-12-07
 
 - 桌面同步隔离 web-only 的 Computer Use 条目：`cua-provider-registry` / `cua-macos` / `cua-windows` / `ui-cua` 四个 overlay patch 条目与 `@deepseek-ai/dsh-cua-bundle` 的 bundle 登记不再投影到桌面 profile——Windows 提供方 `dsh-cua-windows` 只随 0.2.3 内核分发，桌面 0.2.2 的组合包仅含 macOS 实现；官方桌面 feed 升到 0.2.3+ 后移除该隔离。

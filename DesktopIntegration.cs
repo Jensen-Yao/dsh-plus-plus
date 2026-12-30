@@ -256,13 +256,28 @@ public sealed class DesktopService
                     $"官方桌面版安装后版本核对失败：目标 {update.Version}，实际 {installed}，等待 {DateTime.UtcNow - started:mm\\:ss}。\n"
                     + $"runtime 清单：{asar}\n最后读取错误：{(readError.Length > 0 ? readError : "无")}\n安装器退出码 {installerResult.ExitCode}。");
 
+            // 桌面 profile 里必须与内核同版的官方包（如 sidechat）跟着升；失败不影响已完成的桌面版更新，只在结果里说明。
+            stage = "同步官方伴随包";
+            var followNote = "";
+            try
+            {
+                followNote = await UpdateService.FollowKernelLockedOfficialPackagesAsync(ProfileDirectory, update.Version,
+                    arguments => CommandRunner.RunAsync(CommandRunner.PackageManager("pnpm", arguments, ProfileDirectory),
+                        TimeSpan.FromMinutes(10), progress, cancellation), cancellation);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                followNote = "官方伴随包未能跟进到 " + update.Version + "：" + CommandRunner.Redact(error.Message) + "（可在「插件」页手动更新）";
+            }
+            if (followNote.Length > 0) progress?.Invoke(followNote);
+
             if (wasRunning && cfg.RestartAfterUpdate)
             {
                 stage = "重新启动桌面版";
                 var restarted = await StartAsync();
                 if (!restarted.ok) return (false, "桌面版已更新到 " + update.Version + "，但自动启动失败：" + restarted.message);
             }
-            return (true, "官方桌面版已更新到 " + update.Version + "。");
+            return (true, "官方桌面版已更新到 " + update.Version + "。" + (followNote.Length > 0 ? "\n" + followNote : ""));
         }
         catch (Exception error)
         {

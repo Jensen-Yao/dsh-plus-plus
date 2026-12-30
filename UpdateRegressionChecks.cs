@@ -154,6 +154,20 @@ public static partial class SelfCheck
             plannedDependencies["git-plugin"]!.GetValue<string>() == "github:owner/repo#v1.0.0"
             && plannedDependencies.ContainsKey("@deepseek-ai/ignored") == false && plannedDependencies.ContainsKey("electron") == false);
         check("desktop sync plans obsolete external dependency removal", syncPlan.DependencyChanges.Any(change => change.Name == "obsolete-plugin" && change.Web == "<移除>"));
+        var originalDesktopManifest = File.ReadAllText(Path.Combine(syncDesktop, "package.json"));
+        File.WriteAllText(Path.Combine(syncDesktop, "package.json"), """
+        {
+          "name":"desktop","private":true,
+          "dependencies":{"@deepseek-ai/dsh-client-ui-sidechat":"0.4.0-rc.2","obsolete-plugin":"0.9.0","shared-plugin":"1.0.0"},
+          "dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}
+        }
+        """);
+        var officialPlan = UpdateService.BuildDesktopSyncPlan(syncWeb, syncDesktop);
+        check("desktop sync keeps the desktop profile's own official packages",
+            officialPlan.Manifest["dependencies"]!["@deepseek-ai/dsh-client-ui-sidechat"]!.GetValue<string>() == "0.4.0-rc.2"
+            && officialPlan.Manifest["dependencies"]!["@deepseek-ai/ignored"] == null
+            && !officialPlan.DependencyChanges.Any(change => change.Name == "@deepseek-ai/dsh-client-ui-sidechat"));
+        File.WriteAllText(Path.Combine(syncDesktop, "package.json"), originalDesktopManifest);
         check("desktop sync preserves official shell bundles then web community bundles",
             syncPlan.Manifest["dsh"]!["profile"]!["bundles"]!.AsArray().Select(node => node!.GetValue<string>()).SequenceEqual(new[]
             { "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-cua-bundle", "range-plugin", "git-plugin" }));
@@ -226,5 +240,20 @@ public static partial class SelfCheck
             && conflictNotes.Any(note => note.Contains("以桌面为准")));
         var (mergedFirst, firstNotes) = UpdateService.MergePatchEntries(null, basePatch, basePatch.Replace("color: warm", "color: dark"));
         check("patch merge without a snapshot falls back to web as before", mergedFirst.Contains("color: warm") && firstNotes.Count == 0);
+
+        var advanceProfile = Path.Combine(home, "profiles", "advance-check");
+        Directory.CreateDirectory(Path.Combine(advanceProfile, "node_modules", "example-plugin"));
+        File.WriteAllText(Path.Combine(advanceProfile, "package.json"), """{"private":true,"dependencies":{"example-plugin":"1.0.0"}}""");
+        File.WriteAllText(Path.Combine(advanceProfile, "pnpm-lock.yaml"),
+            """{"lockfileVersion":"9.0","importers":{".":{"dependencies":{"example-plugin":{"specifier":"1.0.0","version":"1.0.0"}}}}}""");
+        File.WriteAllText(Path.Combine(advanceProfile, "node_modules", "example-plugin", "package.json"), """{"name":"example-plugin","version":"1.0.0"}""");
+        var advanceItem = updates.Profiles().Single(item => item.Name == "advance-check").Plugins.Single(item => item.Name == "example-plugin");
+        await updates.CheckPluginsAsync(new[] { advanceItem });
+        check("pinned plugin becomes selectable once the registry has a newer version",
+            advanceItem.IsPinned && !advanceItem.CanUpdate && advanceItem.CanSelect && advanceItem.Latest == "1.1.0");
+        var advanced = await updates.UpdatePluginsAsync(new[] { advanceItem }, advance: true);
+        var advanceAfter = updates.Profiles().Single(item => item.Name == "advance-check").Plugins.Single(item => item.Name == "example-plugin");
+        check("advance-to-latest leaves a floating declaration instead of a new pin",
+            advanced.ok && advanceAfter.Spec == "^1.1.0" && advanceAfter.Installed == "1.1.0" && advanceAfter.CanUpdate && !advanceAfter.IsPinned);
     }
 }

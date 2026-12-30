@@ -25,32 +25,139 @@ public partial class UpdateService
         return (match.Groups["name"].Value, match.Groups["spec"].Success ? match.Groups["spec"].Value : "latest");
     }
 
-    /// <summary>查询指定包版本的 DSH 内核要求；取 peerDependencies["@deepseek-ai/dsh"]，回退 dsh.engines.dsh。查询失败返回空（不据此拦截）。</summary>
-    async Task<string> QueryKernelRequirementAsync(string name, string version, string directory, CancellationToken cancellation)
+    /// <summary>一项 DSH 内核要求：来源（engines.dsh，或提出该要求的 @deepseek-ai/dsh* 包）与 semver 范围。</summary>
+    internal sealed record KernelRequirement(string Source, string Range);
+
+    /// <summary>查询指定包版本的 DSH 内核要求，规则同内核：顶层 engines.dsh 存在时单独生效，否则核对全部 @deepseek-ai/dsh* peer；
+    /// 另把 dsh.engines.dsh（部分插件的写法，内核不读）作为作者声明一并核对。查询失败返回空表（不据此拦截）。</summary>
+    async Task<List<KernelRequirement>> QueryKernelRequirementsAsync(string name, string version, string directory, CancellationToken cancellation)
     {
         try
         {
-            var start = CommandRunner.PackageManager("npm", new[] { "view", name + "@" + version, "peerDependencies", "dsh", "--json" }, directory);
+            var start = CommandRunner.PackageManager("npm", new[] { "view", name + "@" + version, "engines", "peerDependencies", "dsh", "--json" }, directory);
             var result = await CommandRunner.RunAsync(start, TimeSpan.FromSeconds(30), cancellation: cancellation);
             if (result.Cancelled) throw new OperationCanceledException(cancellation);
-            if (!result.Ok || string.IsNullOrWhiteSpace(result.StandardOutput)) return "";
+            if (!result.Ok || string.IsNullOrWhiteSpace(result.StandardOutput)) return new();
             using var document = JsonDocument.Parse(result.StandardOutput);
-            if (document.RootElement.ValueKind != JsonValueKind.Object) return "";
-            var root = document.RootElement;
-            if (root.TryGetProperty("peerDependencies", out var peers) && peers.ValueKind == JsonValueKind.Object
-                && peers.TryGetProperty("@deepseek-ai/dsh", out var peer) && peer.ValueKind == JsonValueKind.String)
-                return peer.GetString() ?? "";
-            if (root.TryGetProperty("dsh", out var metadata) && metadata.ValueKind == JsonValueKind.Object
-                && metadata.TryGetProperty("engines", out var engines) && engines.ValueKind == JsonValueKind.Object
-                && engines.TryGetProperty("dsh", out var engine) && engine.ValueKind == JsonValueKind.String)
-                return engine.GetString() ?? "";
-            return "";
+            return ParseKernelRequirements(document.RootElement);
         }
-        catch (Exception error) when (error is not OperationCanceledException) { return ""; }
+        catch (Exception error) when (error is not OperationCanceledException) { return new(); }
     }
 
-    internal static bool? EvaluateKernelRequirement(string kernel, string range)
-        => string.IsNullOrWhiteSpace(range) ? null : SatisfiesRange(kernel, range);
+    /// <summary>从 registry 元数据里提取内核要求。</summary>
+    internal static List<KernelRequirement> ParseKernelRequirements(JsonElement root)
+    {
+        var requirements = new List<KernelRequirement>();
+        if (root.ValueKind != JsonValueKind.Object) return requirements;
+        static string Field(JsonElement holder, string key) => holder.ValueKind == JsonValueKind.Object
+            && holder.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : "";
+        var engine = root.TryGetProperty("engines", out var engines) ? Field(engines, "dsh") : "";
+        if (engine.Trim().Length > 0) requirements.Add(new("engines.dsh", engine));
+        else if (root.TryGetProperty("peerDependencies", out var peers) && peers.ValueKind == JsonValueKind.Object)
+            foreach (var peer in peers.EnumerateObject())
+                if (peer.Name.StartsWith("@deepseek-ai/dsh", StringComparison.Ordinal) && peer.Value.ValueKind == JsonValueKind.String
+                    && (peer.Value.GetString() ?? "").Trim().Length > 0)
+                    requirements.Add(new(peer.Name, peer.Value.GetString()));
+        var declared = root.TryGetProperty("dsh", out var metadata) && metadata.ValueKind == JsonValueKind.Object
+            && metadata.TryGetProperty("engines", out var declaredEngines) ? Field(declaredEngines, "dsh") : "";
+        if (declared.Trim().Length > 0 && !requirements.Any(requirement => requirement.Range == declared))
+            requirements.Add(new("dsh.engines.dsh", declared));
+        return requirements;
+    }
+
+    /// <summary>全部要求都满足为 true，任一不满足为 false；没有要求或全部无法解析时为 null（未知，不据此拦截）。</summary>
+    internal static bool? EvaluateKernelRequirements(string kernel, IReadOnlyList<KernelRequirement> requirements)
+    {
+        if (requirements == null || requirements.Count == 0) return null;
+        var unknown = false;
+        foreach (var requirement in requirements)
+        {
+            var satisfied = SatisfiesRange(kernel, requirement.Range);
+            if (satisfied == false) return false;
+            if (satisfied == null) unknown = true;
+        }
+        return unknown ? null : true;
+    }
+
+    /// <summary>同 EvaluateKernelRequirements；该包该版本已在 compatibility.json 里为当前内核豁免（dsh plugin allow-version）时视为满足。</summary>
+    internal static bool? EvaluateKernelRequirement(string kernel, IReadOnlyList<KernelRequirement> requirements, string profileDir, string name, string version)
+    {
+        var satisfied = EvaluateKernelRequirements(kernel, requirements);
+        return satisfied == false && IsKernelExempt(profileDir, name, version, kernel) ? true : satisfied;
+    }
+
+    /// <summary>profile 的 compatibility.json 是否为该包的该版本豁免了这一版内核。</summary>
+    internal static bool IsKernelExempt(string profileDir, string name, string version, string kernel)
+    {
+        try
+        {
+            var path = Path.Combine(profileDir, "compatibility.json");
+            if (!File.Exists(path)) return false;
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty(name + "@" + version, out var runtimes) || runtimes.ValueKind != JsonValueKind.Array) return false;
+            return runtimes.EnumerateArray().Any(runtime => runtime.ValueKind == JsonValueKind.String
+                && string.Equals(runtime.GetString(), kernel, StringComparison.Ordinal));
+        }
+        catch (Exception error) when (error is IOException or JsonException) { return false; }
+    }
+
+    /// <summary>profile 里声明、但内核安装目录不提供的官方包（如 sidechat）中，对 @deepseek-ai/dsh* 依赖或 engines.dsh 的要求
+    /// 已不满足给定内核的——它们必须与内核同版，内核升级后要跟着升。返回（包名, 已装版本）。</summary>
+    internal static List<(string Name, string Installed)> KernelLockedOfficialPackages(string profileDir, string kernel)
+    {
+        var pending = new List<(string, string)>();
+        try
+        {
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(profileDir, "package.json")));
+            if (manifest.RootElement.ValueKind != JsonValueKind.Object
+                || !manifest.RootElement.TryGetProperty("dependencies", out var dependencies) || dependencies.ValueKind != JsonValueKind.Object) return pending;
+            foreach (var dependency in dependencies.EnumerateObject())
+            {
+                if (!dependency.Name.StartsWith("@deepseek-ai/dsh-", StringComparison.Ordinal)) continue;
+                var package = Path.Combine(profileDir, "node_modules", dependency.Name.Replace('/', Path.DirectorySeparatorChar), "package.json");
+                if (!File.Exists(package)) continue;
+                using var document = JsonDocument.Parse(File.ReadAllText(package));
+                if (EvaluateKernelRequirements(kernel, ParseKernelRequirements(document.RootElement)) != false) continue;
+                pending.Add((dependency.Name, document.RootElement.TryGetProperty("version", out var version) ? version.GetString() ?? "" : ""));
+            }
+        }
+        catch (Exception error) when (error is IOException or JsonException) { }
+        return pending;
+    }
+
+    /// <summary>把“必须与内核同版”的官方包升到与内核相同的版本并返回说明；无需处理时返回空串。install 由调用方提供：
+    /// web 端走维护流程（可被恢复点回滚），桌面端在应用停止后直接执行。</summary>
+    internal static async Task<string> FollowKernelLockedOfficialPackagesAsync(string profileDir, string kernel,
+        Func<string[], Task<CommandResult>> install, CancellationToken cancellation)
+    {
+        if (string.IsNullOrWhiteSpace(kernel)) return "";
+        var targets = new List<string>();
+        var notes = new List<string>();
+        foreach (var (name, installed) in KernelLockedOfficialPackages(profileDir, kernel))
+        {
+            var published = await CommandRunner.RunAsync(CommandRunner.PackageManager("npm",
+                new[] { "view", name + "@" + kernel, "version", "--json" }, profileDir), TimeSpan.FromSeconds(30), cancellation: cancellation);
+            if (!published.Ok) { notes.Add($"{name} {installed} 不满足内核 {kernel}，但 npm 上没有 {name}@{kernel}，暂时保留"); continue; }
+            targets.Add(name + "@" + kernel);
+        }
+        if (targets.Count == 0) return string.Join("；", notes);
+        var arguments = new[] { "add", "--save-exact" }.Concat(targets).ToArray();
+        var result = await install(arguments);
+        if (!result.Ok) throw new InvalidOperationException(CommandRunner.DescribeFailure(
+            "官方包跟随内核升级 " + string.Join(", ", targets), "pnpm " + string.Join(" ", arguments), result));
+        return "已跟随内核升级：" + string.Join("、", targets) + (notes.Count > 0 ? "；" + string.Join("；", notes) : "");
+    }
+
+    /// <summary>给人看的要求说明：对内核本体的要求只写范围，其余写“包名 范围”；多个依赖范围相同时合并成一项。</summary>
+    internal static string DescribeKernelRequirements(IReadOnlyList<KernelRequirement> requirements)
+    {
+        if (requirements == null || requirements.Count == 0) return "";
+        var ranges = requirements.Select(requirement => requirement.Range).Distinct().ToList();
+        if (ranges.Count == 1 && requirements.Count > 1) return ranges[0] + "（" + requirements.Count + " 项依赖）";
+        return string.Join("、", requirements.Select(requirement => requirement.Source is "engines.dsh" or "dsh.engines.dsh" or "@deepseek-ai/dsh"
+            ? requirement.Range : requirement.Source + " " + requirement.Range));
+    }
 
     async Task<string> QueryNpmVersionAsync(string name, string spec, string directory, CancellationToken cancellation)
     {
@@ -237,14 +344,16 @@ public partial class UpdateService
                         : await QueryNpmVersionAsync(plugin.Name, plugin.Spec, plugin.ProfileDir, token);
                     if (!plugin.IsCore && !plugin.IsIndirect && IsExactVersion(plugin.TargetVersion) && plugin.TargetVersion != plugin.Installed)
                     {
-                        plugin.TargetKernelRange = await QueryKernelRequirementAsync(reference.Name, plugin.TargetVersion, plugin.ProfileDir, token);
-                        plugin.TargetKernelSatisfied = EvaluateKernelRequirement(kernel, plugin.TargetKernelRange);
+                        var requirements = await QueryKernelRequirementsAsync(reference.Name, plugin.TargetVersion, plugin.ProfileDir, token);
+                        plugin.TargetKernelRange = DescribeKernelRequirements(requirements);
+                        plugin.TargetKernelSatisfied = EvaluateKernelRequirement(kernel, requirements, plugin.ProfileDir, reference.Name, plugin.TargetVersion);
                     }
                     if (!plugin.IsCore && !plugin.IsIndirect && IsExactVersion(plugin.Latest) && plugin.Latest != plugin.Installed
                         && plugin.Latest != plugin.TargetVersion)
                     {
-                        plugin.LatestKernelRange = await QueryKernelRequirementAsync(reference.Name, plugin.Latest, plugin.ProfileDir, token);
-                        plugin.LatestKernelSatisfied = EvaluateKernelRequirement(kernel, plugin.LatestKernelRange);
+                        var requirements = await QueryKernelRequirementsAsync(reference.Name, plugin.Latest, plugin.ProfileDir, token);
+                        plugin.LatestKernelRange = DescribeKernelRequirements(requirements);
+                        plugin.LatestKernelSatisfied = EvaluateKernelRequirement(kernel, requirements, plugin.ProfileDir, reference.Name, plugin.Latest);
                     }
                     plugin.Detail = IsNewer(plugin.TargetVersion, plugin.Installed)
                         ? plugin.IsIndirect ? "有新版；由入口维护"
@@ -291,14 +400,12 @@ public partial class UpdateService
         }
         var version = await QueryNpmVersionAsync(plugin.Name, intent, plugin.ProfileDir, cancellation);
         var npm = NpmReference(plugin.Name, intent);
-        var requirement = await QueryKernelRequirementAsync(npm.Name, version, plugin.ProfileDir, cancellation);
-        if (requirement.Length > 0)
-        {
-            var (kernel, _) = LocalDshVersion();
-            if (SatisfiesRange(kernel, requirement) == false)
-                throw new InvalidDataException(
-                    $"{plugin.Name} {version} 要求 DSH 内核 {requirement}，当前内核 {kernel}；请先在「版本与备份」升级 DSH 内核，再更新此插件。");
-        }
+        var requirements = await QueryKernelRequirementsAsync(npm.Name, version, plugin.ProfileDir, cancellation);
+        var (kernel, _) = LocalDshVersion();
+        if (EvaluateKernelRequirement(kernel, requirements, plugin.ProfileDir, npm.Name, version) == false)
+            throw new InvalidDataException(
+                $"{plugin.Name} {version} 要求 DSH 内核 {DescribeKernelRequirements(requirements)}，当前内核 {kernel}；DSH 启动时会跳过它，所以未安装。"
+                + $"请先在「版本与备份」升级 DSH 内核，再更新此插件；确要安装可先执行 dsh plugin allow-version {npm.Name}@{version} --dsh-version {kernel} --accept-risk。");
         var install = intent.StartsWith("npm:", StringComparison.OrdinalIgnoreCase) ? "npm:" + npm.Name + "@" + version : version;
         return new(current, intent, install, version, "", current.Spec, current.Installed, current.ResolvedSource);
     }

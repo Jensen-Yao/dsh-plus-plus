@@ -108,14 +108,22 @@ public partial class UpdateService
         if (!result.Ok) throw new InvalidOperationException("依赖恢复失败，备份已保留：" + backup.Path + "\n" + CommandRunner.Redact(result.Output));
     }
 
+    /// <summary>更新插件。explicitSpec 为单个插件指定的目标；advance 为 true 时把所选插件升级到远端最新，npm 插件的声明同时改为
+    /// 浮动范围（^最新版），不再固定在精确版本，之后「更新所选」可以继续安装范围内的新版本。</summary>
     public async Task<(bool ok, string msg)> UpdatePluginsAsync(IReadOnlyList<PluginItem> plugins,
-        Action<string> progress = null, CancellationToken cancellation = default, string explicitSpec = null)
+        Action<string> progress = null, CancellationToken cancellation = default, string explicitSpec = null, bool advance = false)
     {
         if (plugins.Count == 0) return (false, "请先选择要更新的插件。");
-        if (plugins.Any(plugin => plugin.IsIndirect || plugin.IsCore || (explicitSpec == null && (!plugin.CanUpdate || plugin.IsLocal))))
-            return (false, "聚合子包须通过入口维护；本地链接、固定版本和声明外版本请使用「升级到最新」或「指定版本」。");
         if (explicitSpec != null && (plugins.Count != 1 || !ValidSpec(explicitSpec)))
             return (false, "目标版本无效，请填写版本、范围或 github:owner/repository#ref。");
+        if (advance && explicitSpec == null)
+        {
+            if (plugins.Any(plugin => plugin.IsIndirect || plugin.IsCore || plugin.IsLocal && !plugin.RemoteIdentityVerified
+                || !plugin.IsGit && !UpdateService.IsExactVersion((plugin.Latest ?? "").TrimStart('v', 'V'))))
+                return (false, "只有远端有确切新版的 npm / GitHub 插件可以升级到最新；聚合子包通过入口维护，本地链接需远端身份一致。");
+        }
+        else if (plugins.Any(plugin => plugin.IsIndirect || plugin.IsCore || (explicitSpec == null && (!plugin.CanUpdate || plugin.IsLocal))))
+            return (false, "聚合子包须通过入口维护；本地链接、固定版本和声明外版本请使用「升级到最新」或「指定版本」。");
         List<PluginUpdatePlan> plans;
         try
         {
@@ -123,7 +131,7 @@ public partial class UpdateService
             foreach (var plugin in plugins)
             {
                 progress?.Invoke("正在解析更新目标（服务保持运行）：" + plugin.Name);
-                plans.Add(await ResolvePlanAsync(plugin, explicitSpec ?? plugin.Spec, cancellation));
+                plans.Add(await ResolvePlanAsync(plugin, explicitSpec ?? (advance ? AdvanceSpec(plugin) : plugin.Spec), cancellation));
             }
         }
         catch (OperationCanceledException) { return (false, "目标解析已取消，未停止服务或修改依赖。"); }
@@ -156,6 +164,10 @@ public partial class UpdateService
                 return Task.CompletedTask;
             });
     }
+
+    /// <summary>「升级到最新」后采用的声明：npm 包用浮动范围（^最新版），GitHub 来源跟随最新 tag。</summary>
+    internal static string AdvanceSpec(PluginItem plugin) => plugin.IsGit ? plugin.AdvanceTarget
+        : FloatingSpec(plugin.Spec, (plugin.Latest ?? "").TrimStart('v', 'V'));
 
     public static bool ValidSpec(string spec) => !string.IsNullOrWhiteSpace(spec) && spec.Length <= 300
         && !spec.StartsWith("-") && !new[] { "file:", "link:", "workspace:" }.Any(prefix => spec.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -198,10 +210,18 @@ public partial class UpdateService
             var target = document.RootElement.GetProperty("version").GetString();
             if (plugin.Installed != target) targets.Add(plugin.Name + "@" + target);
         }
-        if (targets.Count == 0) { progress?.Invoke("官方伴随包已与当前内核一致。"); return; }
-        var result = await PackageAsync("pnpm", new[] { "add", "--save-exact" }.Concat(targets), profile.Dir, progress, cancellation);
-        if (!result.Ok) throw new InvalidOperationException(CommandRunner.DescribeFailure(
-            "官方伴随包同步 " + string.Join(", ", targets), "pnpm add --save-exact " + string.Join(" ", targets), result));
+        if (targets.Count > 0)
+        {
+            var result = await PackageAsync("pnpm", new[] { "add", "--save-exact" }.Concat(targets), profile.Dir, progress, cancellation);
+            if (!result.Ok) throw new InvalidOperationException(CommandRunner.DescribeFailure(
+                "官方伴随包同步 " + string.Join(", ", targets), "pnpm add --save-exact " + string.Join(" ", targets), result));
+        }
+        // 内核安装目录不提供的官方包（如 sidechat）必须与内核同版：内核升级后在这里跟着升，否则下次启动会被内核跳过。
+        var (kernel, _) = LocalDshVersion();
+        var followNote = await FollowKernelLockedOfficialPackagesAsync(profile.Dir, kernel,
+            arguments => PackageAsync("pnpm", arguments, profile.Dir, progress, cancellation), cancellation);
+        if (followNote.Length > 0) progress?.Invoke(followNote);
+        else if (targets.Count == 0) progress?.Invoke("官方伴随包已与当前内核一致。");
     }
 
     public Task<(bool ok, string msg)> SynchronizeCompanionsAsync(Action<string> progress = null, CancellationToken cancellation = default)

@@ -44,6 +44,10 @@ public class PluginItem
     public bool CanAdvance => !IsIndirect && !IsCore && HasUpdate && (!IsLocal || RemoteIdentityVerified)
         && UpdateService.IsExactVersion((Latest ?? "").TrimStart('v', 'V'));
     public string AdvanceTarget => IsGit ? Spec.Split('#')[0] + "#" + Latest : Latest;
+    /// <summary>「升级到最新」之后写入的依赖声明：npm 包改为浮动范围（^最新版），GitHub 来源跟随最新 tag。</summary>
+    public string AdvanceDeclaration => UpdateService.AdvanceSpec(this);
+    /// <summary>能否在列表里勾选后交给「更新所选」：跟随声明的，或有新版可升级的（含固定版本与声明外版本）。</summary>
+    public bool CanSelect => CanUpdate || CanAdvance;
     public bool IsPinned => !IsLocal && !IsGit && !IsIndirect && !UpdateService.SpecUpdatable(Spec);
     public bool DeclarationRestricted => !IsLocal && !IsGit && !IsIndirect && !IsPinned && RemoteChecked
         && UpdateService.IsNewer(Latest, Installed) && !UpdateService.IsNewer(TargetVersion, Installed);
@@ -60,7 +64,7 @@ public class PluginItem
         + (TargetKernelSatisfied == false ? $"\n声明内目标 {TargetVersion} 要求内核 {TargetKernelRange}，当前内核 {KernelVersion}；先在「版本与备份」升级 DSH 内核再更新。" : "")
         + (LatestKernelSatisfied == false ? $"\n远端最新 {Latest} 要求内核 {LatestKernelRange}，当前内核 {KernelVersion}；升级到最新前需先升级内核。" : "")
         + (DeclarationRestricted ? "\n远端新版超出声明范围，普通更新只安装声明范围内版本；选中后用「升级到最新」切换（可选固定或浮动声明），或用「指定版本」修改声明。" : "")
-        + (IsPinned && RemoteChecked && UpdateService.IsNewer(Latest, Installed) && !IsIndirect ? "\n版本已固定，不随批量更新变化；选中后用「升级到最新」改用远端新版，或用「指定版本」改成范围声明。" : "");
+        + (IsPinned && RemoteChecked && UpdateService.IsNewer(Latest, Installed) && !IsIndirect ? "\n声明固定在当前版本；选中后点「更新所选」会升级到远端最新并改为浮动声明（如 " + AdvanceDeclaration + "），之后可随「更新所选」继续更新。" : "");
 
     internal void CopyCheckFrom(PluginItem previous)
     {
@@ -156,10 +160,11 @@ public partial class UpdateService
                 : string.CompareOrdinal(leftPre[index], rightPre[index]);
             if (order != 0) return order;
         }
-        return leftPre.Length > rightPre.Length ? 1 : 0;
+        return leftPre.Length > rightPre.Length ? 1 : leftPre.Length < rightPre.Length ? -1 : 0;
     }
 
-    /// <summary>判断版本是否满足 semver 范围；范围无法解析时返回 null（视为未知，不据此拦截）。</summary>
+    /// <summary>判断版本是否满足 semver 范围，规则与 DSH 内核一致（semver 的 includePrerelease）：预发布版本按正常先后顺序参与比较，
+    /// ^、~ 与 x 范围的边界带 -0。范围无法解析时返回 null（视为未知，不据此拦截）。</summary>
     public static bool? SatisfiesRange(string version, string range)
     {
         if (string.IsNullOrWhiteSpace(range)) return true;
@@ -180,22 +185,21 @@ public partial class UpdateService
         var hyphen = Regex.Match(comparators, @"^(?<low>\S+)\s+-\s+(?<high>\S+)$");
         if (hyphen.Success)
         {
-            var low = ParseComparator(">=" + hyphen.Groups["low"].Value);
-            var high = ParseComparator("<=" + hyphen.Groups["high"].Value);
+            var low = ParseComparator(hyphen.Groups["low"].Value, hyphenLow: true);
+            var high = ParseComparator("<=" + hyphen.Groups["high"].Value, hyphenLow: false);
             if (low == null || high == null) return null;
             parsed.AddRange(low);
             parsed.AddRange(high);
         }
         else
-            foreach (var token in comparators.Split((char[])null, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var token in Regex.Replace(comparators, @"(<=?|>=?|=|\^|~)\s+", "$1")
+                .Split((char[])null, StringSplitOptions.RemoveEmptyEntries))
             {
-                var piece = ParseComparator(token);
+                var piece = ParseComparator(token, hyphenLow: false);
                 if (piece == null) return null;
                 parsed.AddRange(piece);
             }
         if (parsed.Count == 0) return true;
-        if (version.Contains('-') && !parsed.Any(rule => rule.Ver.Contains('-') && SameCore(version, rule.Ver)))
-            return false;
         foreach (var (op, ver) in parsed)
         {
             var order = CompareVersions(version, ver);
@@ -208,14 +212,16 @@ public partial class UpdateService
         return true;
     }
 
-    static List<(string Op, string Ver)> ParseComparator(string token)
+    /// <summary>把一个比较项展开成（运算符, 版本）列表；无法解析时返回 null。
+    /// hyphenLow 为 true 时按区间下界处理（"1.2 - 2" 里的 1.2 即 &gt;=1.2.0-0）。</summary>
+    static List<(string Op, string Ver)> ParseComparator(string token, bool hyphenLow)
     {
         token = token.Trim();
         if (token.Length == 0 || token is "*" or "x" or "X") return new();
         var match = Regex.Match(token, @"^(?<op>>=?|<=?|\^|~|=)?v?(?<ver>[\dXx*][\w.+*-]*)$");
         if (!match.Success) return null;
         var op = match.Groups["op"].Value;
-        var raw = match.Groups["ver"].Value;
+        var raw = match.Groups["ver"].Value.Split('+')[0];
         var dash = raw.IndexOf('-');
         var core = (dash >= 0 ? raw[..dash] : raw).Split('.');
         var pre = dash >= 0 ? raw[dash..] : "";
@@ -230,38 +236,41 @@ public partial class UpdateService
         var significant = wildcard >= 0 ? wildcard : numbers.Count;
         if (significant == 0 || significant > 3 || pre.Length > 0 && significant < 3) return null;
         var full = numbers.Concat(Enumerable.Repeat(0, 3 - numbers.Count)).ToList();
-        var lower = string.Join(".", full) + pre;
-        string Bump(int index)
-        {
-            var parts = full.ToList();
-            parts[index]++;
-            for (var rest = index + 1; rest < 3; rest++) parts[rest] = 0;
-            return string.Join(".", parts);
-        }
-        string CaretUpper() => significant switch
-        {
-            1 => Bump(0),
-            2 => full[0] > 0 ? Bump(0) : Bump(1),
-            _ => full[0] > 0 ? Bump(0) : full[1] > 0 ? Bump(1) : Bump(2),
-        };
+        var major = full[0];
+        var minor = full[1];
+        var patch = full[2];
+        var exact = $"{major}.{minor}.{patch}{pre}";
+        var nextMajor = $"{major + 1}.0.0-0";
+        var nextMinor = $"{major}.{minor + 1}.0-0";
+        var nextPatch = $"{major}.{minor}.{patch + 1}-0";
+        if (hyphenLow) op = ">=";
+        if (op == "=") op = "";
+        string Floor(string bound) => bound + "-0";
         return op switch
         {
-            ">=" => new() { (">=", lower) },
-            "<" => new() { ("<", lower) },
-            ">" or "<=" when significant < 3 => null,
-            ">" => new() { (">", lower) },
-            "<=" => new() { ("<=", lower) },
-            "^" => new() { (">=", lower), ("<", CaretUpper()) },
-            "~" => new() { (">=", lower), ("<", significant == 1 ? Bump(0) : Bump(1)) },
-            _ when significant == 3 => new() { ("=", lower) },
-            _ => new() { (">=", lower), ("<", significant == 1 ? Bump(0) : Bump(1)) },
+            ">=" when significant == 3 => new() { (">=", exact) },
+            ">=" when significant == 2 => new() { (">=", Floor($"{major}.{minor}.0")) },
+            ">=" => new() { (">=", Floor($"{major}.0.0")) },
+            ">" when significant == 3 => new() { (">", exact) },
+            ">" when significant == 2 => new() { (">=", nextMinor) },
+            ">" => new() { (">=", nextMajor) },
+            "<" when significant == 3 => new() { ("<", exact) },
+            "<" when significant == 2 => new() { ("<", $"{major}.{minor}.0-0") },
+            "<" => new() { ("<", $"{major}.0.0-0") },
+            "<=" when significant == 3 => new() { ("<=", exact) },
+            "<=" when significant == 2 => new() { ("<", nextMinor) },
+            "<=" => new() { ("<", nextMajor) },
+            "^" when significant == 1 => new() { (">=", $"{major}.0.0-0"), ("<", nextMajor) },
+            "^" when significant == 2 => new() { (">=", $"{major}.{minor}.0-0"), ("<", major == 0 ? nextMinor : nextMajor) },
+            "^" => new() { (">=", exact), ("<", major == 0 && minor == 0 ? nextPatch : major == 0 ? nextMinor : nextMajor) },
+            "~" when significant == 1 => new() { (">=", $"{major}.0.0-0"), ("<", nextMajor) },
+            "~" when significant == 2 => new() { (">=", $"{major}.{minor}.0-0"), ("<", nextMinor) },
+            "~" => new() { (">=", exact), ("<", nextMinor) },
+            "" when significant == 1 => new() { (">=", $"{major}.0.0-0"), ("<", nextMajor) },
+            "" when significant == 2 => new() { (">=", $"{major}.{minor}.0-0"), ("<", nextMinor) },
+            "" => new() { ("=", exact) },
+            _ => null,
         };
-    }
-
-    static bool SameCore(string left, string right)
-    {
-        static string Core(string version) => (version ?? "").Trim().TrimStart('v', 'V').Split('+')[0].Split('-')[0];
-        return Core(left) == Core(right);
     }
 
     public static string AppVersion() => Assembly.GetEntryAssembly()

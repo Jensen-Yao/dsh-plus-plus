@@ -49,7 +49,7 @@ DSH 本体是一套命令行工具：启动要敲参数、插件升级要看 npm
 ## 常见问题
 
 **更新插件时提示「有新版（声明 范围外）」或「固定 版本」，怎么办？**
-这是 package.json 里的版本声明把新版挡住了，普通更新只装声明范围内的版本。选中插件点「升级到最新」，可以选择固定到新版，或改成 `^` 浮动声明（以后普通更新就能继续升级）。注意 0.x 包的 `^` 只跟随同一小版本。
+这是 package.json 里的版本声明把新版挡住了，普通更新只装声明范围内的版本。选中插件后点「更新所选」即可升级到远端最新，npm 插件的声明同时改成 `^` 浮动范围（以后普通更新就能继续升级）；单个插件也可以点「升级到最新」自选固定或浮动。注意 0.x 包的 `^` 只跟随同一小版本。
 
 **提示「需内核 ≥x.y.z」？**
 插件要求更高的 DSH 内核。先到「版本与备份」页升级内核（正式版 / RC 版 / 预览版），再回来更新插件。
@@ -81,13 +81,13 @@ DSH 本体是一套命令行工具：启动要敲参数、插件升级要看 npm
 
 「插件管理」列出每个 profile 的直接入口与聚合子插件、已安装版本、实际来源和更新策略，支持按 profile、可维护、有新版、固定版本、本地链接、官方依赖、来源异常和聚合子包筛选，可导出 JSON 清单。聚合子包显示所属更新入口，不会在更新时意外提升为直接依赖。
 
-npm 同时查询 latest 与声明内目标，并读取目标版本的 DSH 内核要求（peerDependencies 的 @deepseek-ai/dsh，回退 dsh.engines.dsh）；不满足时状态、详情与确认框都会说明，安装前解析阶段硬性拦截（不停止服务、不修改依赖）。
+npm 同时查询 latest 与声明内目标，并读取目标版本的 DSH 内核要求（规则同内核：顶层 `engines.dsh` 存在时单独生效，否则核对全部 `@deepseek-ai/dsh*` peer；`dsh.engines.dsh` 作为作者声明一并核对；已用 `dsh plugin allow-version` 豁免的精确版本视为满足）；范围判断与内核的预发布规则一致，不满足时状态、详情与确认框都会说明，安装前解析阶段拦截（不停止服务、不修改依赖）。内核升级后，必须与内核同版的官方包（如 sidechat）会自动跟进到新内核版本。
 
 | 来源 / 声明 | 默认行为 |
 | --- | --- |
 | npm 版本范围 | 显示 latest，普通更新只安装声明内精确目标 |
 | 未固定版本的 GitHub / Git | 查询远端 ref，安装精确提交后保留原分支声明 |
-| 精确版本、Git tag、commit | 批量更新保留；可用「升级到最新」切换新 tag / 版本（npm 可选固定或浮动声明） |
+| 精确版本、Git tag、commit | 有新版时可直接勾选，「更新所选」升级到远端最新并把 npm 声明改为浮动范围；也可用「升级到最新」自选固定或浮动 |
 | link: / file: / workspace: | 批量更新保留本地来源；可用「升级到最新」切换远端发布版（先核对 repository 身份） |
 | @deepseek-ai/* 伴随包 | 标记"跟随内核"，不参加普通插件更新 |
 | 聚合子包 | 检查版本，由所属直接入口维护 |
@@ -129,7 +129,7 @@ npm 同时查询 latest 与声明内目标，并读取目标版本的 DSH 内核
 | StartupTimeoutSeconds | 网页就绪及重启接续等待，默认 60 秒（10–180） |
 | UpdateTimeoutMinutes | 每条包管理命令超时，默认 15 分钟（1–60） |
 
-命令行：`--service start|stop|restart|status`、`--desktop start|stop|restart|sync-web|check-update|update|status`、`--runtime-update <latest|alpha|next|版本>`、`--plugin-latest <插件名> [profile]`、`--check-plugins [profile]`、`--health`、`--mcp-check`、`--session-history`、`--self-test`、`--smoke`。结果分别写入状态目录对应的 txt / json 文件。
+命令行：`--service start|stop|restart|status`、`--desktop start|stop|restart|sync-web|check-update|update|status`、`--runtime-update <latest|alpha|next|版本>`、`--plugin-latest <插件名> [profile] [pin]`、`--check-plugins [profile]`、`--health`、`--mcp-check`、`--session-history`、`--self-test`、`--smoke`。结果分别写入状态目录对应的 txt / json 文件。
 
 </details>
 

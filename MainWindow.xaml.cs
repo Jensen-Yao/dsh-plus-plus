@@ -381,7 +381,7 @@ public partial class MainWindow : Window
         {
             var match = previous.FirstOrDefault(old => old.ProfileDir == plugin.ProfileDir && old.Name == plugin.Name && old.OwnerName == plugin.OwnerName
                 && old.Spec == plugin.Spec && old.Installed == plugin.Installed && old.ResolvedSource == plugin.ResolvedSource && old.PackageDirectory == plugin.PackageDirectory);
-            if (match != null) { plugin.CopyCheckFrom(match); plugin.Selected = match.Selected && plugin.CanUpdate; }
+            if (match != null) { plugin.CopyCheckFrom(match); plugin.Selected = match.Selected && plugin.CanSelect; }
         }
         var selectedProfile = ProfileFilter.SelectedItem as string;
         ProfileFilter.ItemsSource = new[] { "全部 Profile" }.Concat(plugins.Select(plugin => plugin.Profile).Distinct()).ToList();
@@ -430,7 +430,7 @@ public partial class MainWindow : Window
                 : plugin.TargetKernelSatisfied == false ? $"声明内目标 {plugin.TargetVersion} 要求内核 {plugin.TargetKernelRange}，当前内核 {plugin.KernelVersion}；先在「版本与备份」升级 DSH 内核，再更新此插件。"
                 : plugin.LatestKernelSatisfied == false ? $"远端最新 {plugin.Latest} 要求内核 {plugin.LatestKernelRange}，当前内核 {plugin.KernelVersion}；先升级内核，再「升级到最新」。"
                 : plugin.DeclarationRestricted ? $"声明 {plugin.Spec} 内最高可装 {plugin.TargetVersion}，远端 latest {plugin.Latest} 超出声明，普通更新不会安装。选中后用「升级到最新」切换为固定或浮动声明。"
-                : plugin.IsPinned && plugin.HasUpdate ? $"声明固定在 {plugin.Spec}；远端 latest {plugin.Latest}。选中后用「升级到最新」改用新版，或用「指定版本」改成范围声明。"
+                : plugin.IsPinned && plugin.HasUpdate ? $"声明固定在 {plugin.Spec}；远端最新 {plugin.Latest}。选中后点「更新所选」即升级，并把声明改为 {plugin.AdvanceDeclaration}。"
                 : plugin.CanAdvance ? $"远端最新 {plugin.AdvanceTarget}；「升级到最新」会显式切换声明并保留回滚点。"
                 : "本地链接、固定版本和声明外版本可通过「升级到最新」或「指定版本」更改。";
             BtnPluginTarget.IsEnabled = !busy && !plugin.IsIndirect && !plugin.IsLocal && !plugin.IsCore;
@@ -448,7 +448,7 @@ public partial class MainWindow : Window
     void PluginSelectAll_Click(object sender, RoutedEventArgs e)
     {
         if (sender is CheckBox checkbox && PluginGrid.ItemsSource is IEnumerable<PluginItem> visible)
-            foreach (var plugin in visible.Where(plugin => plugin.CanUpdate)) plugin.Selected = checkbox.IsChecked == true;
+            foreach (var plugin in visible.Where(plugin => plugin.CanSelect)) plugin.Selected = checkbox.IsChecked == true;
         PluginGrid.Items.Refresh();
         UpdateSelectedCount();
     }
@@ -498,21 +498,37 @@ public partial class MainWindow : Window
 
     async void BtnPluginUpdate_Click(object sender, RoutedEventArgs e)
     {
-        var selected = plugins.Where(plugin => plugin.Selected).ToList();
-        var kernelBlocked = selected.Where(plugin => plugin.TargetKernelSatisfied == false).ToList();
+        var selected = plugins.Where(plugin => plugin.Selected && plugin.CanSelect).ToList();
+        var kernelBlocked = selected.Where(plugin => plugin.CanUpdate ? plugin.TargetKernelSatisfied == false : plugin.LatestKernelSatisfied == false).ToList();
         if (kernelBlocked.Count > 0)
         {
-            PluginHintText.Text = "所选插件中 " + kernelBlocked.Count + " 项的声明内目标要求更高内核（" +
-                string.Join("、", kernelBlocked.Select(plugin => plugin.Name + " 需 " + plugin.TargetKernelRange)) +
+            PluginHintText.Text = "所选插件中 " + kernelBlocked.Count + " 项的目标版本要求更高内核（" +
+                string.Join("、", kernelBlocked.Select(plugin => plugin.Name + " 需 " + (plugin.CanUpdate ? plugin.TargetKernelRange : plugin.LatestKernelRange))) +
                 "），本次跳过；请先在「版本与备份」升级 DSH 内核。";
             selected = selected.Except(kernelBlocked).ToList();
         }
         if (selected.Count == 0) return;
-        if (!ConfirmMaintenance("更新所选插件", selected.Select(plugin =>
-            new PlannedChange(plugin.Profile + " / " + plugin.Name, $"已安装 {plugin.Installed} → 声明 {plugin.Spec}"
-                + (plugin.TargetKernelSatisfied == false ? $"（需内核 {plugin.TargetKernelRange}）" : ""))), selected.Select(plugin => plugin.Profile))) return;
+        var changes = selected.Select(plugin => plugin.CanUpdate
+            ? new PlannedChange(plugin.Profile + " / " + plugin.Name, $"已安装 {plugin.Installed} → 声明 {plugin.Spec}")
+            : new PlannedChange(plugin.Profile + " / " + plugin.Name, $"已安装 {plugin.Installed} · {plugin.Spec} → 最新 {plugin.Latest}，声明改为 {plugin.AdvanceDeclaration}")).ToList();
+        if (!ConfirmMaintenance("更新所选插件", changes, selected.Select(plugin => plugin.Profile))) return;
         await RunTaskAsync("更新插件", async cancellation =>
-            await Task.Run(() => upd.UpdatePluginsAsync(selected, Progress, cancellation)));
+        {
+            var within = selected.Where(plugin => plugin.CanUpdate).ToList();
+            var advance = selected.Where(plugin => !plugin.CanUpdate).ToList();
+            var notes = new List<string>();
+            (bool ok, string message) result = (true, "");
+            if (within.Count > 0)
+            {
+                result = await Task.Run(() => upd.UpdatePluginsAsync(within, Progress, cancellation));
+                if (advance.Count == 0) return result;
+                notes.Add(result.message);
+                if (!result.ok) return (false, string.Join("\n", notes));
+            }
+            result = await Task.Run(() => upd.UpdatePluginsAsync(advance, Progress, cancellation, advance: true));
+            notes.Add(result.message);
+            return (result.ok, string.Join("\n", notes));
+        });
     }
 
     async void BtnPluginTarget_Click(object sender, RoutedEventArgs e)
