@@ -1,3 +1,9 @@
+# 4.0.1 - 2027-01-01
+
+- **修复界面无法点击的致命问题**：在 `tauri.conf.json` 启用 `app.withGlobalTauri: true`（Tauri v2 默认关闭导致 `window.__TAURI__` 未注入、`bindEvents()` 中断），并补充回归单元测试防止再次出现。
+- **消除 UI 线程卡顿**：将 `get_overview`、`get_desktop_status`、`get_profiles`、`get_profile_comparison`、`get_patch_overview`、`get_session_history`、`get_tailscale_status`、`pick_directory`、`export_text_file` 改为 `async fn` + `spawn_blocking`；前端改为先绑定事件再加载数据，增加 `overviewInFlight` 防重入锁与全局异常提示。
+- **验证**：WebView2 CDP 实机验证通过——`window.__TAURI__.core.invoke` 已注入、控制台 **0 错误 0 异常**；插件管理（48 项）、兼容豁免（8 项）、补丁与 MCP（6 MCP / 65 条目）、桌面版（18 对照）、主题切换（`light → dark → light`）全部真实点击可用。
+
 # 4.0.0 - 2027-01-01 (Rust + Tauri v2 重写)
 
 - **架构全面重写为 Rust + Tauri v2（WebView2）**：单可执行文件约 8.87 MB、零 .NET Desktop Runtime 依赖，主进程冷启动常驻内存 ~30.9 MB；内嵌全部前端与运行脚本（`runtime-host.mjs`、`mcp-schema-sanitizer.mjs`、`compat-polyfill.js`）。

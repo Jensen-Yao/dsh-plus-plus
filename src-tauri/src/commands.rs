@@ -85,31 +85,35 @@ pub fn apply_material(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-pub fn get_overview() -> AppOverview {
-    let cfg = AppConfig::load();
-    let (kernel_version, kernel_error) = match plugins::local_dsh_version(&cfg) {
-        Ok(v) => (v, String::new()),
-        Err(e) => (String::new(), e),
-    };
-    let profiles = plugins::list_profiles(&cfg);
-    let total_plugins: usize = profiles.iter().map(|p| p.plugins.len()).sum();
-    let pending_recoveries = maintenance::list_history(&cfg)
-        .iter()
-        .filter(|r| r.needs_recovery)
-        .count();
-    let log_tail = runtime::read_shared_log(&cfg.dsh_log_path(), false);
-    AppOverview {
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
-        service: runtime::status(&cfg),
-        desktop: desktop::status(&cfg),
-        kernel_version,
-        kernel_error,
-        profile_summary: format!("{} 个 profile · {} 个插件", profiles.len(), total_plugins),
-        available_ips: process_win::available_ipv4_addresses(),
-        orphan_locks: lockfiles::detect_orphan_locks(&cfg.home_base()),
-        pending_recoveries,
-        log_tail: crate::command::redact(&crate::command::brief(&log_tail, 6000)),
-    }
+pub async fn get_overview() -> AppOverview {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = AppConfig::load();
+        let (kernel_version, kernel_error) = match plugins::local_dsh_version(&cfg) {
+            Ok(v) => (v, String::new()),
+            Err(e) => (String::new(), e),
+        };
+        let profiles = plugins::list_profiles(&cfg);
+        let total_plugins: usize = profiles.iter().map(|p| p.plugins.len()).sum();
+        let pending_recoveries = maintenance::list_history(&cfg)
+            .iter()
+            .filter(|r| r.needs_recovery)
+            .count();
+        let log_tail = runtime::read_shared_log(&cfg.dsh_log_path(), false);
+        AppOverview {
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            service: runtime::status(&cfg),
+            desktop: desktop::status(&cfg),
+            kernel_version,
+            kernel_error,
+            profile_summary: format!("{} 个 profile · {} 个插件", profiles.len(), total_plugins),
+            available_ips: process_win::available_ipv4_addresses(),
+            orphan_locks: lockfiles::detect_orphan_locks(&cfg.home_base()),
+            pending_recoveries,
+            log_tail: crate::command::redact(&crate::command::brief(&log_tail, 6000)),
+        }
+    })
+    .await
+    .unwrap()
 }
 
 #[tauri::command]
@@ -125,8 +129,10 @@ pub async fn service_action(action: String, force_foreign: Option<bool>) -> Resu
 }
 
 #[tauri::command]
-pub fn get_desktop_status() -> DesktopStatus {
-    desktop::status(&AppConfig::load())
+pub async fn get_desktop_status() -> DesktopStatus {
+    tauri::async_runtime::spawn_blocking(|| desktop::status(&AppConfig::load()))
+        .await
+        .unwrap()
 }
 
 #[tauri::command]
@@ -156,13 +162,17 @@ pub async fn install_desktop_update(update: DesktopUpdateInfo) -> Result<String,
 }
 
 #[tauri::command]
-pub fn get_profiles() -> Vec<ProfileInfo> {
-    plugins::list_profiles(&AppConfig::load())
+pub async fn get_profiles() -> Vec<ProfileInfo> {
+    tauri::async_runtime::spawn_blocking(|| plugins::list_profiles(&AppConfig::load()))
+        .await
+        .unwrap()
 }
 
 #[tauri::command]
-pub fn get_profile_comparison() -> Vec<ProfileComparisonRow> {
-    plugins::compare_web_and_desktop(&AppConfig::load())
+pub async fn get_profile_comparison() -> Vec<ProfileComparisonRow> {
+    tauri::async_runtime::spawn_blocking(|| plugins::compare_web_and_desktop(&AppConfig::load()))
+        .await
+        .unwrap()
 }
 
 #[tauri::command]
@@ -286,25 +296,29 @@ pub fn dismiss_recovery_cmd(record_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn get_patch_overview() -> PatchOverview {
-    let cfg = AppConfig::load();
-    let mut entries = Vec::new();
-    for (scope, dir) in [
-        ("global", cfg.home_base()),
-        ("web", cfg.web_profile_dir()),
-        ("desktop", cfg.desktop_profile_dir()),
-    ] {
-        if let Ok(mut list) = yaml_patch::list_patch_entries(scope, &dir) {
-            entries.append(&mut list);
+pub async fn get_patch_overview() -> PatchOverview {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = AppConfig::load();
+        let mut entries = Vec::new();
+        for (scope, dir) in [
+            ("global", cfg.home_base()),
+            ("web", cfg.web_profile_dir()),
+            ("desktop", cfg.desktop_profile_dir()),
+        ] {
+            if let Ok(mut list) = yaml_patch::list_patch_entries(scope, &dir) {
+                entries.append(&mut list);
+            }
         }
-    }
-    PatchOverview {
-        global_status: yaml_patch::read_overlay_status(&cfg.home_base()),
-        web_status: yaml_patch::read_overlay_status(&cfg.web_profile_dir()),
-        desktop_status: yaml_patch::read_overlay_status(&cfg.desktop_profile_dir()),
-        entries,
-        mcp_servers: mcp::read_servers(&cfg.home_base().join("cordis.patch.yml")),
-    }
+        PatchOverview {
+            global_status: yaml_patch::read_overlay_status(&cfg.home_base()),
+            web_status: yaml_patch::read_overlay_status(&cfg.web_profile_dir()),
+            desktop_status: yaml_patch::read_overlay_status(&cfg.desktop_profile_dir()),
+            entries,
+            mcp_servers: mcp::read_servers(&cfg.home_base().join("cordis.patch.yml")),
+        }
+    })
+    .await
+    .unwrap()
 }
 
 fn scope_dir(cfg: &AppConfig, scope: &str) -> Result<PathBuf, String> {
@@ -440,14 +454,20 @@ pub fn get_storage_rows() -> Vec<StorageRow> {
 }
 
 #[tauri::command]
-pub fn get_session_history() -> SessionHistoryResult {
-    let cfg = AppConfig::load();
-    sessions::read_history(&cfg.home_base(), cfg.session_history_limit)
+pub async fn get_session_history() -> SessionHistoryResult {
+    tauri::async_runtime::spawn_blocking(|| {
+        let cfg = AppConfig::load();
+        sessions::read_history(&cfg.home_base(), cfg.session_history_limit)
+    })
+    .await
+    .unwrap()
 }
 
 #[tauri::command]
-pub fn get_tailscale_status() -> TailscaleStatus {
-    tailscale::status(&AppConfig::load())
+pub async fn get_tailscale_status() -> TailscaleStatus {
+    tauri::async_runtime::spawn_blocking(|| tailscale::status(&AppConfig::load()))
+        .await
+        .unwrap()
 }
 
 #[tauri::command]
@@ -491,25 +511,33 @@ pub fn open_target(target: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn pick_directory(initial: Option<String>) -> Option<String> {
-    let mut dialog = rfd::FileDialog::new();
-    if let Some(dir) = initial {
-        let p = PathBuf::from(dir);
-        if p.exists() {
-            dialog = dialog.set_directory(p);
+pub async fn pick_directory(initial: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = initial {
+            let p = PathBuf::from(dir);
+            if p.exists() {
+                dialog = dialog.set_directory(p);
+            }
         }
-    }
-    dialog.pick_folder().map(|p| p.to_string_lossy().into_owned())
+        dialog.pick_folder().map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .unwrap_or(None)
 }
 
 #[tauri::command]
-pub fn export_text_file(default_name: String, content: String) -> Result<String, String> {
-    let path = rfd::FileDialog::new()
-        .set_file_name(&default_name)
-        .save_file()
-        .ok_or_else(|| "已取消导出".to_string())?;
-    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("保存失败：{e}"))?;
-    Ok(path.to_string_lossy().into_owned())
+pub async fn export_text_file(default_name: String, content: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .save_file()
+            .ok_or_else(|| "已取消导出".to_string())?;
+        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("保存失败：{e}"))?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
 }
 
 #[tauri::command]

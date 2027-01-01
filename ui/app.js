@@ -1,4 +1,19 @@
-const invoke = window.__TAURI__.core.invoke;
+function getInvoke() {
+  const fn = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+  if (!fn) {
+    throw new Error('Tauri IPC 接口未注入（请检查 withGlobalTauri 配置）');
+  }
+  return fn;
+}
+
+const invoke = (cmd, args) => getInvoke()(cmd, args);
+
+window.addEventListener('error', (ev) => {
+  toast(`界面错误：${ev.message || ev.error}`, true);
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  toast(`操作异常：${ev.reason}`, true);
+});
 
 const PAGE_TITLES = {
   overview: '服务总览',
@@ -102,7 +117,10 @@ function switchPage(page) {
 }
 
 /* ==================== Overview ==================== */
+let overviewInFlight = false;
 async function refreshOverview() {
+  if (overviewInFlight) return;
+  overviewInFlight = true;
   try {
     const ov = await invoke('get_overview');
     state.overview = ov;
@@ -141,6 +159,8 @@ async function refreshOverview() {
     if ($('ovGoUpdatesBtn')) $('ovGoUpdatesBtn').onclick = () => switchPage('updates');
   } catch (e) {
     toast(`刷新总览失败：${e}`, true);
+  } finally {
+    overviewInFlight = false;
   }
 }
 
@@ -830,10 +850,14 @@ function bindEvents() {
 }
 
 async function init() {
-  state.cfg = await invoke('get_config');
-  applyThemeAndGlass(state.cfg);
   bindEvents();
-  await refreshOverview();
+  try {
+    state.cfg = await invoke('get_config');
+    applyThemeAndGlass(state.cfg);
+    await refreshOverview();
+  } catch (e) {
+    toast(`初始化失败：${e}`, true);
+  }
   setInterval(() => {
     if ($('page-overview').classList.contains('active')) refreshOverview();
   }, 6000);

@@ -202,4 +202,17 @@ mod tests {
         assert!(!plan.patch.trim_end().ends_with("..."));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn tauri_config_enables_global_tauri_ipc() {
+        let raw = include_str!("../tauri.conf.json");
+        let cfg: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            cfg.get("app")
+                .and_then(|a| a.get("withGlobalTauri"))
+                .and_then(|v| v.as_bool()),
+            Some(true),
+            "app.withGlobalTauri 必须为 true，否则前端 window.__TAURI__ 为 undefined 导致所有按钮无法点击"
+        );
+    }
 }
