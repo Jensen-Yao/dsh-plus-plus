@@ -1077,33 +1077,40 @@ pub async fn check_plugins(
     cfg: &AppConfig,
     plugins: &mut [PluginItem],
 ) -> PluginCheckSummary {
+    check_plugins_with_progress(cfg, plugins, None).await
+}
+
+pub async fn check_plugins_with_progress(
+    cfg: &AppConfig,
+    plugins: &mut [PluginItem],
+    on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
+) -> PluginCheckSummary {
     let kernel = local_dsh_version(cfg).unwrap_or_default();
-    // 分批并发 4 个检查，平衡速度与 registry 压力
-    let handles: Vec<_> = plugins
-        .iter()
-        .cloned()
-        .map(|mut p| {
+    let total = plugins.len();
+    let mut done = 0usize;
+
+    // 分批并发 6 个检查，显著加快刷新速度同时控制 registry 压力
+    let mut chunk_start = 0usize;
+    while chunk_start < total {
+        let chunk_end = (chunk_start + 6).min(total);
+        let batch_items: Vec<PluginItem> = plugins[chunk_start..chunk_end].to_vec();
+        let futs = batch_items.into_iter().map(|mut p| {
             let k = kernel.clone();
             async move {
                 check_single_plugin(&mut p, &k).await;
                 p
             }
-        })
-        .collect();
-
-    let mut checked = Vec::with_capacity(handles.len());
-    let mut chunk_iter = handles.into_iter();
-    loop {
-        let batch: Vec<_> = chunk_iter.by_ref().take(4).collect();
-        if batch.is_empty() {
-            break;
+        });
+        let results = futures_util::future::join_all(futs).await;
+        for (offset, updated) in results.into_iter().enumerate() {
+            let name = updated.name.clone();
+            plugins[chunk_start + offset] = updated;
+            done += 1;
+            if let Some(cb) = on_progress {
+                cb(done, total, &name);
+            }
         }
-        let futs = futures_util::future::join_all(batch).await;
-        checked.extend(futs);
-    }
-
-    for (dst, src) in plugins.iter_mut().zip(checked.into_iter()) {
-        *dst = src;
+        chunk_start = chunk_end;
     }
 
     PluginCheckSummary {

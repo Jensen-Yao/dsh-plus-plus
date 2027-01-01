@@ -168,25 +168,36 @@
               <p class="page-sub" id="pluginStatText">加载中…</p>
             </div>
             <div class="action-row tight">
-              <button class="btn secondary" id="btnPlugCheck">检查远端版本</button>
+              <button class="btn primary" id="btnPlugUpdateAll" disabled>一键更新全部</button>
+              <button class="btn secondary" id="btnPlugUpdateAndSync" disabled title="更新 web 可更新插件后，自动三方合并同步到桌面版">更新并同步桌面</button>
+              <button class="btn ghost" id="btnPlugInstall">+ 安装插件</button>
+              <button class="btn secondary" id="btnPlugCheck">检查远端</button>
               <button class="btn ghost" id="btnPlugRefresh">刷新</button>
             </div>
+          </div>
+
+          <div class="progress-strip" id="plugProgress" style="display:none">
+            <div class="progress-head">
+              <span class="progress-msg" id="plugProgressMsg">准备中…</span>
+              <span class="mono muted" id="plugProgressPct">0%</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="plugProgressFill" style="width:0%"></div></div>
           </div>
 
           <div class="filter-row">
             <input type="text" id="plugSearch" class="input grow" placeholder="搜索插件名、来源或版本…" />
             <select id="plugProfile" class="input w130"></select>
-            <select id="plugFilter" class="input w140">
-              <option value="all">全部状态</option>
-              <option value="updatable">可维护</option>
-              <option value="has-update">有新版</option>
-              <option value="pinned">固定版本</option>
-              <option value="local">本地链接</option>
-              <option value="core">官方依赖</option>
-              <option value="issue">异常 / 来源</option>
-              <option value="exempt">已豁免</option>
-              <option value="indirect">聚合子包</option>
-            </select>
+            <label class="checkbox small"><input type="checkbox" id="plugShowIndirect" /><span>显示聚合子包</span></label>
+          </div>
+
+          <div class="pill-bar" id="plugPills">
+            <button class="pill active" data-filter="all">全部</button>
+            <button class="pill" data-filter="has-update">可更新 <span class="pill-cnt" id="cntUpd">0</span></button>
+            <button class="pill" data-filter="issue">拦截 / 异常 <span class="pill-cnt" id="cntIssue">0</span></button>
+            <button class="pill" data-filter="pinned">固定版本</button>
+            <button class="pill" data-filter="local">本地链接</button>
+            <button class="pill" data-filter="exempt">已豁免</button>
+            <button class="pill" data-filter="core">官方依赖</button>
           </div>
 
           <div class="table-wrap tall">
@@ -195,9 +206,9 @@
                 <tr>
                   <th class="w36"><input type="checkbox" id="plugSelectAll" title="全选可更新项" /></th>
                   <th>插件 / 来源</th>
-                  <th class="w110">已安装</th>
-                  <th class="w110">远端最新</th>
+                  <th class="w180">版本变化</th>
                   <th>状态 / 声明</th>
+                  <th class="w130">快捷操作</th>
                 </tr>
               </thead>
               <tbody id="plugBody"></tbody>
@@ -205,9 +216,9 @@
           </div>
 
           <div class="footer-bar">
-            <div class="detail-line" id="plugDetail">选择插件查看声明与操作（默认升级写浮动 ^ 声明，不再钉死版本）</div>
+            <div class="detail-line" id="plugDetail">打开本页自动检查远端；默认更新写浮动 ^ 声明，不再钉死版本</div>
             <div class="action-row tight">
-              <button class="btn primary" id="btnPlugUpdateSel">更新所选</button>
+              <button class="btn primary" id="btnPlugUpdateSel" disabled>更新所选 (0)</button>
               <button class="btn secondary" id="btnPlugLatest" disabled>升级到最新</button>
               <button class="btn ghost" id="btnPlugSpec" disabled>指定版本…</button>
               <button class="btn ghost" id="btnPlugExempt" disabled>豁免此版</button>

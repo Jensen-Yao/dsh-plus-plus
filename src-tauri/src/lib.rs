@@ -49,6 +49,8 @@ pub fn run_gui() {
             commands::get_profile_comparison,
             commands::check_plugins_remote,
             commands::update_plugins_cmd,
+            commands::update_plugins_and_sync_cmd,
+            commands::install_plugin_cmd,
             commands::uninstall_plugin_cmd,
             commands::list_exemptions_cmd,
             commands::add_exemption_cmd,

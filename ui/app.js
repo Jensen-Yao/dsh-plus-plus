@@ -33,6 +33,9 @@ const state = {
   cfg: null,
   overview: null,
   plugins: [],
+  pluginFilter: 'all',
+  pluginsCheckedProfiles: new Set(),
+  pluginBusy: false,
   selectedPlugins: new Set(),
   activePlugin: null,
   sessions: [],
@@ -198,15 +201,56 @@ async function refreshDesktop() {
 }
 
 /* ==================== Plugins ==================== */
-async function loadPlugins() {
+function setPluginProgress(visible, msg = '', percent = 0) {
+  const wrap = $('plugProgress');
+  if (!wrap) return;
+  wrap.style.display = visible ? 'block' : 'none';
+  if (visible) {
+    $('plugProgressMsg').textContent = msg;
+    const pct = Math.max(0, Math.min(100, Math.round(percent)));
+    $('plugProgressPct').textContent = `${pct}%`;
+    $('plugProgressFill').style.width = `${pct}%`;
+  }
+}
+
+function setPluginBusy(busy) {
+  state.pluginBusy = busy;
+  ['btnPlugCheck', 'btnPlugRefresh', 'btnPlugInstall'].forEach((id) => {
+    if ($(id)) $(id).disabled = busy;
+  });
+  if (busy) {
+    ['btnPlugUpdateAll', 'btnPlugUpdateAndSync', 'btnPlugUpdateSel'].forEach((id) => {
+      if ($(id)) $(id).disabled = true;
+    });
+  } else {
+    renderPlugins();
+  }
+}
+
+function pluginSortRank(p) {
+  if (p.has_update && p.can_select && !p.kernel_blocked) return 0;
+  if (p.kernel_blocked || p.source_issue || p.check_error) return 1;
+  if (p.has_update) return 2;
+  if (p.is_exempt) return 3;
+  if (p.is_local) return 4;
+  if (p.is_git) return 5;
+  if (p.is_core) return 7;
+  if (p.is_indirect) return 8;
+  return 6;
+}
+
+async function loadPlugins(autoCheck = true) {
   try {
     const profiles = await invoke('get_profiles');
     const prevMap = new Map(state.plugins.map((p) => [`${p.profile}:${p.name}`, p]));
     state.plugins = [];
     const sel = $('plugProfile');
     const oldProfile = sel.value || 'web';
-    sel.innerHTML = '<option value="all">全部 Profile</option>' + profiles.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
-    sel.value = profiles.some((p) => p.name === oldProfile) ? oldProfile : (profiles[0]?.name || 'all');
+    sel.innerHTML = profiles.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('')
+      + (profiles.length > 1 ? '<option value="all">全部 Profile</option>' : '');
+    if (oldProfile === 'all' && profiles.length > 1) sel.value = 'all';
+    else sel.value = profiles.some((p) => p.name === oldProfile) ? oldProfile : (profiles.some((p) => p.name === 'web') ? 'web' : (profiles[0]?.name || 'web'));
+
     for (const pr of profiles) {
       for (const p of pr.plugins) {
         const old = prevMap.get(`${p.profile}:${p.name}`);
@@ -214,24 +258,66 @@ async function loadPlugins() {
           Object.assign(p, {
             latest: old.latest, detail: old.detail, target_version: old.target_version,
             target_commit: old.target_commit, check_error: old.check_error,
-            status_label: old.status_label, has_update: old.has_update, can_advance: old.can_advance,
-            can_select: old.can_select, checked_at: old.checked_at,
+            target_kernel_range: old.target_kernel_range, target_kernel_satisfied: old.target_kernel_satisfied,
+            latest_kernel_range: old.latest_kernel_range, latest_kernel_satisfied: old.latest_kernel_satisfied,
+            remote_identity_verified: old.remote_identity_verified,
+            status_label: old.status_label, has_update: old.has_update, can_update: old.can_update,
+            can_advance: old.can_advance, can_select: old.can_select, kernel_blocked: old.kernel_blocked,
+            declaration_restricted: old.declaration_restricted, checked_at: old.checked_at,
           });
         }
         state.plugins.push(p);
       }
     }
     renderPlugins();
+
+    // 首次进入该 profile 时自动后台检查一次远端版本，不用手动点「检查远端」
+    const activeProfile = sel.value || 'web';
+    if (autoCheck && !state.pluginBusy && !state.pluginsCheckedProfiles.has(activeProfile)) {
+      state.pluginsCheckedProfiles.add(activeProfile);
+      runPluginCheck(activeProfile, true);
+    }
   } catch (e) { toast(`读取插件失败：${e}`, true); }
+}
+
+async function runPluginCheck(profileName, silent = false) {
+  if (state.pluginBusy) return;
+  setPluginBusy(true);
+  setPluginProgress(true, `正在检查 ${profileName} 远端版本…`, 2);
+  try {
+    const res = await invoke('check_plugins_remote', { profileName });
+    const map = new Map(res.plugins.map((p) => [`${p.profile}:${p.name}`, p]));
+    state.plugins = state.plugins.map((p) => map.get(`${p.profile}:${p.name}`) || p);
+    state.pluginsCheckedProfiles.add(profileName);
+    setPluginProgress(false);
+    if (!silent) {
+      toast(`检查完成：${res.summary.count} 项 · 可更新 ${res.summary.updates} · 失败 ${res.summary.failed}`);
+    } else if (res.summary.updates > 0) {
+      toast(`发现 ${res.summary.updates} 个插件有新版，可点击「一键更新全部」`);
+    }
+  } catch (e) {
+    setPluginProgress(false);
+    toast(String(e), true);
+  } finally {
+    setPluginBusy(false);
+  }
+}
+
+function profilePlugins() {
+  const pr = $('plugProfile').value || 'web';
+  const showIndirect = $('plugShowIndirect')?.checked;
+  return state.plugins.filter((p) => {
+    if (pr !== 'all' && p.profile !== pr) return false;
+    if (!showIndirect && p.is_indirect && state.pluginFilter !== 'indirect') return false;
+    return true;
+  });
 }
 
 function filteredPlugins() {
   const q = $('plugSearch').value.trim().toLowerCase();
-  const pr = $('plugProfile').value;
-  const f = $('plugFilter').value;
-  return state.plugins.filter((p) => {
-    if (pr && pr !== 'all' && p.profile !== pr) return false;
-    if (q && !(`${p.name} ${p.source_label} ${p.installed} ${p.spec}`.toLowerCase().includes(q))) return false;
+  const f = state.pluginFilter || 'all';
+  const list = profilePlugins().filter((p) => {
+    if (q && !(`${p.name} ${p.source_label} ${p.installed} ${p.latest} ${p.spec}`.toLowerCase().includes(q))) return false;
     if (f === 'updatable') return p.can_select;
     if (f === 'has-update') return p.has_update;
     if (f === 'pinned') return p.is_pinned;
@@ -242,53 +328,159 @@ function filteredPlugins() {
     if (f === 'indirect') return p.is_indirect;
     return true;
   });
+  return list.sort((a, b) => {
+    const r = pluginSortRank(a) - pluginSortRank(b);
+    return r !== 0 ? r : a.name.localeCompare(b.name);
+  });
+}
+
+function updatablePluginsInCurrentProfile() {
+  return profilePlugins().filter((p) => !p.is_indirect && !p.is_core && p.has_update && p.can_select && !p.kernel_blocked);
 }
 
 function renderPlugins() {
+  const base = profilePlugins();
   const list = filteredPlugins();
-  const updates = list.filter((p) => p.has_update).length;
-  $('pluginStatText').textContent = `显示 ${list.length} 项 · 有新版 ${updates} 项 · 已选 ${state.selectedPlugins.size} 项`;
-  $('plugBody').innerHTML = list.map((p) => {
+  const updAll = updatablePluginsInCurrentProfile();
+  const issueCnt = base.filter((p) => p.source_issue || p.check_error || p.kernel_blocked).length;
+  const pr = $('plugProfile').value || 'web';
+
+  if ($('cntUpd')) $('cntUpd').textContent = String(base.filter((p) => p.has_update).length);
+  if ($('cntIssue')) $('cntIssue').textContent = String(issueCnt);
+
+  const selValid = state.plugins.filter((p) => state.selectedPlugins.has(`${p.profile}:${p.name}`) && p.can_select);
+  $('pluginStatText').textContent = `当前 ${pr} · 显示 ${list.length} 项 · 可一键更新 ${updAll.length} 项 · 已选 ${selValid.length} 项`;
+
+  const btnAll = $('btnPlugUpdateAll');
+  if (btnAll) {
+    btnAll.disabled = state.pluginBusy || updAll.length === 0;
+    btnAll.textContent = updAll.length > 0 ? `一键更新全部 (${updAll.length})` : '已是最新';
+  }
+  const btnSync = $('btnPlugUpdateAndSync');
+  if (btnSync) {
+    const showSync = pr === 'web';
+    btnSync.style.display = showSync ? 'inline-flex' : 'none';
+    btnSync.disabled = state.pluginBusy || updAll.length === 0;
+    btnSync.textContent = updAll.length > 0 ? `更新并同步桌面 (${updAll.length})` : '更新并同步桌面';
+  }
+  const btnSel = $('btnPlugUpdateSel');
+  if (btnSel) {
+    btnSel.disabled = state.pluginBusy || selValid.length === 0;
+    btnSel.textContent = `更新所选 (${selValid.length})`;
+  }
+
+  $('plugBody').innerHTML = list.length ? list.map((p) => {
     const key = `${p.profile}:${p.name}`;
     const checked = state.selectedPlugins.has(key) ? 'checked' : '';
     const active = state.activePlugin && `${state.activePlugin.profile}:${state.activePlugin.name}` === key ? 'selected' : '';
+    const rowCls = `${active} ${p.has_update && p.can_select && !p.kernel_blocked ? 'row-update' : ''}`.trim();
     const badgeCls = p.source_issue || p.check_error || p.kernel_blocked ? 'err'
       : p.has_update ? 'blue' : p.is_exempt ? 'warn' : 'ok';
-    return `<tr class="${active}" data-key="${esc(key)}" title="${esc(p.description)}">
-      <td><input type="checkbox" class="plug-chk" data-key="${esc(key)}" ${p.can_select ? '' : 'disabled'} ${checked} /></td>
-      <td><div class="cell-title">${esc(p.name)}</div><div class="cell-sub">${esc(p.profile)} · ${esc(p.source_label)} · 声明 ${esc(p.spec)}</div></td>
-      <td class="mono">${esc(p.installed || '—')}</td>
-      <td class="mono">${esc(p.latest)}</td>
-      <td><span class="badge ${badgeCls}">${esc(p.status_label)}</span>${p.is_exempt ? '<span class="badge warn">已豁免</span>' : ''}</td>
-    </tr>`;
-  }).join('');
 
-  $('plugBody').querySelectorAll('tr').forEach((tr) => {
+    const verHtml = p.has_update && p.latest && !['未检查', '检查失败', 'npm 未发布'].includes(p.latest)
+      ? `<span class="mono">${esc(p.installed || '—')}</span><span class="ver-arrow">→</span><span class="mono ver-new">${esc(p.latest)}</span>`
+      : `<span class="mono">${esc(p.installed || '—')}</span>${p.latest && p.latest !== p.installed && p.latest !== '未检查' ? `<div class="cell-sub mono">${esc(p.latest)}</div>` : ''}`;
+
+    const actions = [];
+    if (!p.is_indirect && !p.is_core) {
+      if (p.kernel_blocked && p.latest && !['未检查', '检查失败', 'npm 未发布'].includes(p.latest)) {
+        actions.push(`<button class="btn sm ghost row-exempt" data-key="${esc(key)}" title="添加到 compatibility.json">豁免</button>`);
+      } else if (p.has_update && p.can_select) {
+        const label = p.can_advance ? '升最新' : '更新';
+        actions.push(`<button class="btn sm primary row-update" data-key="${esc(key)}" ${state.pluginBusy ? 'disabled' : ''}>${label}</button>`);
+      }
+    }
+
+    return `<tr class="${rowCls}" data-key="${esc(key)}" title="${esc(p.description)}">
+      <td><input type="checkbox" class="plug-chk" data-key="${esc(key)}" ${p.can_select ? '' : 'disabled'} ${checked} /></td>
+      <td><div class="cell-title">${esc(p.name)}</div><div class="cell-sub">${pr === 'all' ? `${esc(p.profile)} · ` : ''}${esc(p.source_label)} · 声明 ${esc(p.spec)}</div></td>
+      <td>${verHtml}</td>
+      <td><span class="badge ${badgeCls}">${esc(p.status_label)}</span>${p.is_exempt ? '<span class="badge warn">已豁免</span>' : ''}</td>
+      <td><div class="cell-actions">${actions.join('')}</div></td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px">没有符合条件的插件</td></tr>`;
+
+  $('plugBody').querySelectorAll('tr[data-key]').forEach((tr) => {
     tr.onclick = (ev) => {
-      if (ev.target.classList.contains('plug-chk')) return;
+      if (ev.target.closest('button, input')) return;
       const key = tr.dataset.key;
       state.activePlugin = state.plugins.find((p) => `${p.profile}:${p.name}` === key) || null;
       updatePluginButtons();
-      renderPlugins();
+      $('plugBody').querySelectorAll('tr').forEach((r) => r.classList.toggle('selected', r === tr));
     };
   });
   $('plugBody').querySelectorAll('.plug-chk').forEach((chk) => {
     chk.onchange = () => {
       if (chk.checked) state.selectedPlugins.add(chk.dataset.key);
       else state.selectedPlugins.delete(chk.dataset.key);
-      $('pluginStatText').textContent = `显示 ${list.length} 项 · 有新版 ${updates} 项 · 已选 ${state.selectedPlugins.size} 项`;
+      renderPlugins();
+    };
+  });
+  $('plugBody').querySelectorAll('.row-update').forEach((btn) => {
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      const p = state.plugins.find((x) => `${x.profile}:${x.name}` === btn.dataset.key);
+      if (!p) return;
+      await runBatchPluginUpdate([p], false, `确定将 ${p.name} 更新至 ${p.latest}${p.can_advance ? `（声明改为 ${p.advance_declaration}）` : ''}？`);
+    };
+  });
+  $('plugBody').querySelectorAll('.row-exempt').forEach((btn) => {
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      const p = state.plugins.find((x) => `${x.profile}:${x.name}` === btn.dataset.key);
+      if (!p) return;
+      const ver = p.target_kernel_satisfied === false ? p.target_version : p.latest;
+      const k = await showModal({
+        title: '添加内核豁免',
+        message: `为 ${p.name}@${ver} (${p.profile}) 添加当前内核豁免：`,
+        input: true,
+        defaultValue: p.kernel_version,
+        confirmText: '豁免',
+      });
+      if (!k) return;
+      try {
+        toast(await invoke('add_exemption_cmd', { profileName: p.profile, packageKey: `${p.name}@${ver}`, kernelVersion: k }));
+        await runPluginCheck(p.profile, true);
+      } catch (e) { toast(String(e), true); }
     };
   });
   updatePluginButtons();
 }
 
+async function runBatchPluginUpdate(targets, syncDesktop, confirmMsg) {
+  if (!targets.length || state.pluginBusy) return;
+  const ok = await showModal({
+    title: syncDesktop ? '更新并同步桌面版' : '更新插件',
+    message: confirmMsg,
+    confirmText: syncDesktop ? '更新并同步' : '开始更新',
+  });
+  if (!ok) return;
+  setPluginBusy(true);
+  setPluginProgress(true, `准备更新 ${targets.length} 个插件（单次备份与重启）…`, 5);
+  try {
+    const msg = syncDesktop
+      ? await invoke('update_plugins_and_sync_cmd', { targets })
+      : await invoke('update_plugins_cmd', { targets, explicitSpec: null, advance: null });
+    state.selectedPlugins.clear();
+    setPluginProgress(false);
+    toast(msg);
+    await loadPlugins(false);
+    await runPluginCheck($('plugProfile').value || 'web', true);
+  } catch (e) {
+    setPluginProgress(false);
+    toast(String(e), true);
+  } finally {
+    setPluginBusy(false);
+  }
+}
+
 function updatePluginButtons() {
   const p = state.activePlugin;
-  $('btnPlugLatest').disabled = !(p && p.can_advance);
-  $('btnPlugSpec').disabled = !(p && !p.is_indirect && !p.is_core);
-  $('btnPlugExempt').disabled = !(p && !p.is_indirect && !p.is_core && p.installed);
-  $('btnPlugUninstall').disabled = !(p && !p.is_indirect && !p.is_core);
-  $('plugDetail').textContent = p ? p.description.replaceAll('\n', ' · ') : '选择插件查看声明与操作（默认升级写浮动 ^ 声明）';
+  $('btnPlugLatest').disabled = state.pluginBusy || !(p && p.can_advance);
+  $('btnPlugSpec').disabled = state.pluginBusy || !(p && !p.is_indirect && !p.is_core);
+  $('btnPlugExempt').disabled = state.pluginBusy || !(p && !p.is_indirect && !p.is_core && p.installed);
+  $('btnPlugUninstall').disabled = state.pluginBusy || !(p && !p.is_indirect && !p.is_core);
+  $('plugDetail').textContent = p ? p.description.replaceAll('\n', ' · ') : '打开本页自动检查远端；默认更新写浮动 ^ 声明，不再钉死版本';
 }
 
 /* ==================== Compat Exemptions ==================== */
@@ -647,8 +839,22 @@ function bindEvents() {
 
   // Plugins
   $('plugSearch').oninput = renderPlugins;
-  $('plugProfile').onchange = renderPlugins;
-  $('plugFilter').onchange = renderPlugins;
+  $('plugShowIndirect').onchange = renderPlugins;
+  $('plugProfile').onchange = () => {
+    renderPlugins();
+    const pr = $('plugProfile').value || 'web';
+    if (!state.pluginBusy && !state.pluginsCheckedProfiles.has(pr)) {
+      state.pluginsCheckedProfiles.add(pr);
+      runPluginCheck(pr, true);
+    }
+  };
+  document.querySelectorAll('#plugPills .pill').forEach((pill) => {
+    pill.onclick = () => {
+      state.pluginFilter = pill.dataset.filter;
+      document.querySelectorAll('#plugPills .pill').forEach((x) => x.classList.toggle('active', x === pill));
+      renderPlugins();
+    };
+  });
   $('plugSelectAll').onchange = () => {
     const check = $('plugSelectAll').checked;
     filteredPlugins().filter((p) => p.can_select).forEach((p) => {
@@ -657,48 +863,70 @@ function bindEvents() {
     });
     renderPlugins();
   };
-  $('btnPlugRefresh').onclick = loadPlugins;
-  $('btnPlugCheck').onclick = async () => {
-    const pr = $('plugProfile').value || 'web';
-    toast('正在查询远端插件版本…');
+  $('btnPlugRefresh').onclick = () => loadPlugins(false);
+  $('btnPlugCheck').onclick = () => runPluginCheck($('plugProfile').value || 'web', false);
+  $('btnPlugUpdateAll').onclick = async () => {
+    const targets = updatablePluginsInCurrentProfile();
+    const names = targets.map((p) => `· ${p.name}：${p.installed} → ${p.latest}`).join('\n');
+    await runBatchPluginUpdate(targets, false, `将一次性更新 ${targets.length} 个插件（1 次备份 + 1 次停启，默认写浮动 ^ 声明）：\n\n${names}`);
+  };
+  $('btnPlugUpdateAndSync').onclick = async () => {
+    const targets = updatablePluginsInCurrentProfile();
+    const names = targets.map((p) => `· ${p.name}：${p.installed} → ${p.latest}`).join('\n');
+    await runBatchPluginUpdate(targets, true, `将更新 web 端 ${targets.length} 个插件，并自动三方合并同步到桌面版：\n\n${names}`);
+  };
+  $('btnPlugInstall').onclick = async () => {
+    const pr = $('plugProfile').value === 'desktop' ? 'desktop' : 'web';
+    const spec = await showModal({
+      title: `安装插件到 ${pr}`,
+      message: '输入 npm 包名（如 dsh-context、@scope/pkg）或 github:owner/repo：',
+      input: true,
+      defaultValue: '',
+      confirmText: '安装',
+    });
+    if (!spec) return;
+    setPluginBusy(true);
+    setPluginProgress(true, `正在安装 ${spec} 到 ${pr}…`, 35);
     try {
-      const res = await invoke('check_plugins_remote', { profileName: pr });
-      const map = new Map(res.plugins.map((p) => [`${p.profile}:${p.name}`, p]));
-      state.plugins = state.plugins.map((p) => map.get(`${p.profile}:${p.name}`) || p);
-      renderPlugins();
-      toast(`检查完成：${res.summary.count} 项 · 有新版 ${res.summary.updates} · 失败 ${res.summary.failed}`);
-    } catch (e) { toast(String(e), true); }
+      const msg = await invoke('install_plugin_cmd', { profileName: pr, specInput: spec });
+      setPluginProgress(false);
+      toast(msg);
+      await loadPlugins(false);
+    } catch (e) {
+      setPluginProgress(false);
+      toast(String(e), true);
+    } finally {
+      setPluginBusy(false);
+    }
   };
   $('btnPlugUpdateSel').onclick = async () => {
-    const chosen = state.plugins.filter((p) => state.selectedPlugins.has(`${p.profile}:${p.name}`));
+    const chosen = state.plugins.filter((p) => state.selectedPlugins.has(`${p.profile}:${p.name}`) && p.can_select);
     if (!chosen.length) { toast('请先勾选要更新的插件', true); return; }
-    const ok = await showModal({ title: '更新所选插件', message: `将更新 ${chosen.length} 个插件（固定/范围外项自动改为 ^ 浮动声明）。是否继续？`, confirmText: '更新' });
-    if (!ok) return;
-    toast('正在更新插件…');
-    try {
-      const resIn = chosen.filter((p) => p.can_update && !p.can_advance);
-      const resAdv = chosen.filter((p) => p.can_advance);
-      const msgs = [];
-      if (resIn.length) msgs.push(await invoke('update_plugins_cmd', { targets: resIn, explicitSpec: null, advance: false }));
-      if (resAdv.length) msgs.push(await invoke('update_plugins_cmd', { targets: resAdv, explicitSpec: null, advance: true }));
-      state.selectedPlugins.clear();
-      toast(msgs.join('\n'));
-      loadPlugins();
-    } catch (e) { toast(String(e), true); }
+    const names = chosen.map((p) => `· ${p.name} (${p.profile})`).join('\n');
+    await runBatchPluginUpdate(chosen, false, `将一次性更新以下 ${chosen.length} 个插件（固定/范围外自动改为 ^ 浮动声明）：\n\n${names}`);
   };
   $('btnPlugLatest').onclick = async () => {
     const p = state.activePlugin;
     if (!p) return;
-    const ok = await showModal({ title: '升级到最新', message: `将 ${p.name} 升级到 ${p.latest}，并将声明改为 ${p.advance_declaration}。是否继续？`, confirmText: '升级' });
-    if (!ok) return;
-    try { toast(await invoke('update_plugins_cmd', { targets: [p], explicitSpec: null, advance: true })); loadPlugins(); } catch (e) { toast(String(e), true); }
+    await runBatchPluginUpdate([p], false, `将 ${p.name} 升级到 ${p.latest}，并将声明改为 ${p.advance_declaration}。是否继续？`);
   };
   $('btnPlugSpec').onclick = async () => {
     const p = state.activePlugin;
     if (!p) return;
     const val = await showModal({ title: '指定版本', message: `为 ${p.name} 输入版本、范围或 github:owner/repo#ref：`, input: true, defaultValue: p.spec, confirmText: '安装' });
     if (!val) return;
-    try { toast(await invoke('update_plugins_cmd', { targets: [p], explicitSpec: val, advance: false })); loadPlugins(); } catch (e) { toast(String(e), true); }
+    setPluginBusy(true);
+    setPluginProgress(true, `正在安装 ${p.name}@${val}…`, 35);
+    try {
+      toast(await invoke('update_plugins_cmd', { targets: [p], explicitSpec: val, advance: false }));
+      setPluginProgress(false);
+      await loadPlugins(false);
+    } catch (e) {
+      setPluginProgress(false);
+      toast(String(e), true);
+    } finally {
+      setPluginBusy(false);
+    }
   };
   $('btnPlugExempt').onclick = async () => {
     const p = state.activePlugin;
@@ -852,6 +1080,13 @@ function bindEvents() {
 async function init() {
   bindEvents();
   try {
+    const listen = window.__TAURI__?.event?.listen;
+    if (listen) {
+      await listen('plugin-progress', (ev) => {
+        const p = ev.payload;
+        if (p && p.message) setPluginProgress(true, p.message, p.percent ?? 0);
+      });
+    }
     state.cfg = await invoke('get_config');
     applyThemeAndGlass(state.cfg);
     await refreshOverview();

@@ -15,7 +15,34 @@ use crate::yaml_patch::{self, OverlayStatus, PatchEntryView};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Debug, Clone, Serialize)]
+struct PluginProgressEvent {
+    kind: String, // "check" | "update" | "sync" | "install"
+    done: usize,
+    total: usize,
+    message: String,
+    percent: u8,
+}
+
+fn emit_plugin_progress(app: &AppHandle, kind: &str, done: usize, total: usize, message: &str) {
+    let percent = if total == 0 {
+        0
+    } else {
+        ((done as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+    };
+    let _ = app.emit(
+        "plugin-progress",
+        PluginProgressEvent {
+            kind: kind.to_string(),
+            done,
+            total,
+            message: message.to_string(),
+            percent,
+        },
+    );
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppOverview {
@@ -176,7 +203,10 @@ pub async fn get_profile_comparison() -> Vec<ProfileComparisonRow> {
 }
 
 #[tauri::command]
-pub async fn check_plugins_remote(profile_name: String) -> Result<CheckPluginsResponse, String> {
+pub async fn check_plugins_remote(
+    app: AppHandle,
+    profile_name: String,
+) -> Result<CheckPluginsResponse, String> {
     let cfg = AppConfig::load();
     let mut target_plugins: Vec<PluginItem> = plugins::list_profiles(&cfg)
         .into_iter()
@@ -186,7 +216,17 @@ pub async fn check_plugins_remote(profile_name: String) -> Result<CheckPluginsRe
     if target_plugins.is_empty() {
         return Err("没有找到可检查的插件。".to_string());
     }
-    let summary = plugins::check_plugins(&cfg, &mut target_plugins).await;
+    let total = target_plugins.len();
+    emit_plugin_progress(&app, "check", 0, total, &format!("开始检查 {total} 个插件…"));
+    let app_cb = app.clone();
+    let summary = plugins::check_plugins_with_progress(
+        &cfg,
+        &mut target_plugins,
+        Some(&move |done, tot, name| {
+            emit_plugin_progress(&app_cb, "check", done, tot, &format!("检查 {done}/{tot}：{name}"));
+        }),
+    )
+    .await;
     Ok(CheckPluginsResponse {
         plugins: target_plugins,
         summary,
@@ -195,12 +235,65 @@ pub async fn check_plugins_remote(profile_name: String) -> Result<CheckPluginsRe
 
 #[tauri::command]
 pub async fn update_plugins_cmd(
+    app: AppHandle,
     targets: Vec<PluginItem>,
     explicit_spec: Option<String>,
-    advance: bool,
+    advance: Option<bool>,
 ) -> Result<String, String> {
     let cfg = AppConfig::load();
-    maintenance::update_plugins(&cfg, &targets, explicit_spec.as_deref(), advance).await
+    let app_cb = app.clone();
+    maintenance::update_plugins_smart(
+        &cfg,
+        &targets,
+        explicit_spec.as_deref(),
+        advance,
+        Some(&move |done, tot, msg| {
+            emit_plugin_progress(&app_cb, "update", done, tot, msg);
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn update_plugins_and_sync_cmd(
+    app: AppHandle,
+    targets: Vec<PluginItem>,
+) -> Result<String, String> {
+    let cfg = AppConfig::load();
+    let app_cb = app.clone();
+    let upd_msg = maintenance::update_plugins_smart(
+        &cfg,
+        &targets,
+        None,
+        None,
+        Some(&move |done, tot, msg| {
+            emit_plugin_progress(&app_cb, "update", done, tot, msg);
+        }),
+    )
+    .await?;
+    emit_plugin_progress(&app, "sync", 0, 1, "Web 更新完成，正在同步配置到桌面版…");
+    let sync_msg = maintenance::sync_desktop_from_web(&cfg).await?;
+    emit_plugin_progress(&app, "sync", 1, 1, "双端更新与同步完成");
+    Ok(format!("{upd_msg}\n\n[同步桌面版]\n{sync_msg}"))
+}
+
+#[tauri::command]
+pub async fn install_plugin_cmd(
+    app: AppHandle,
+    profile_name: String,
+    spec_input: String,
+) -> Result<String, String> {
+    let cfg = AppConfig::load();
+    let app_cb = app.clone();
+    maintenance::install_plugin(
+        &cfg,
+        &profile_name,
+        &spec_input,
+        Some(&move |done, tot, msg| {
+            emit_plugin_progress(&app_cb, "install", done, tot, msg);
+        }),
+    )
+    .await
 }
 
 #[tauri::command]

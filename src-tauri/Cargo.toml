@@ -1,6 +1,6 @@
 [package]
 name = "dsh-plus-plus"
-version = "4.0.1"
+version = "4.1.0"
 description = "dsh++ — DeepSeek Harness 桌面控制台（Rust + Tauri v2）"
 authors = ["Jensen-Yao"]
 edition = "2021"

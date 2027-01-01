@@ -617,6 +617,22 @@ pub async fn update_plugins(
     explicit_spec: Option<&str>,
     advance: bool,
 ) -> Result<String, String> {
+    update_plugins_smart(cfg, targets, explicit_spec, Some(advance), None).await
+}
+
+/// 智能单事务批量更新插件：
+/// - `advance_mode = Some(true)`：全部升级到远端最新并写浮动 `^` 声明
+/// - `advance_mode = Some(false)`：仅按原声明范围内更新
+/// - `advance_mode = None`：逐项自动决定（固定/声明外有新版则升最新并转浮动声明，否则跟随声明），
+///   一次备份、一次停服、批量安装、一次校验、一次重启。
+/// - 批量更新时若个别插件被内核版本拦截，自动跳过并在结果中说明，不拖垮其余插件。
+pub async fn update_plugins_smart(
+    cfg: &AppConfig,
+    targets: &[PluginItem],
+    explicit_spec: Option<&str>,
+    advance_mode: Option<bool>,
+    on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
+) -> Result<String, String> {
     if targets.is_empty() {
         return Err("请先选择要更新的插件。".to_string());
     }
@@ -626,33 +642,78 @@ pub async fn update_plugins(
         }
     }
 
+    let total_targets = targets.len();
+    let is_batch = total_targets > 1;
     let mut plans = Vec::new();
-    for p in targets {
+    let mut skipped_notes = Vec::new();
+
+    for (idx, p) in targets.iter().enumerate() {
         if p.is_indirect || p.is_core {
+            if is_batch {
+                skipped_notes.push(format!("{}（由入口或内核维护，已跳过）", p.name));
+                continue;
+            }
             return Err(format!("{} 不能通过常规插件更新操作。", p.name));
         }
-        let intent = match explicit_spec {
-            Some(s) => s.to_string(),
-            None if advance => plugins::advance_spec(p),
-            None => p.spec.clone(),
+        if let Some(cb) = on_progress {
+            cb(idx, total_targets, &format!("解析目标：{}", p.name));
+        }
+        let intent = match (explicit_spec, advance_mode) {
+            (Some(s), _) => s.to_string(),
+            (None, Some(true)) => plugins::advance_spec(p),
+            (None, Some(false)) => p.spec.clone(),
+            (None, None) => {
+                if p.can_advance {
+                    plugins::advance_spec(p)
+                } else {
+                    p.spec.clone()
+                }
+            }
         };
-        plans.push(resolve_plan(cfg, p, &intent).await?);
+        match resolve_plan(cfg, p, &intent).await {
+            Ok(plan) => plans.push(plan),
+            Err(e) if is_batch => {
+                skipped_notes.push(format!("{}：{}", p.name, e));
+            }
+            Err(e) => return Err(e),
+        }
     }
 
-    if plans.iter().all(|pl| !pl.needs_change) {
-        return Ok("已是目标版本，未修改依赖或停止服务。".to_string());
+    if plans.is_empty() {
+        return Err(if skipped_notes.is_empty() {
+            "没有可执行的插件更新。".to_string()
+        } else {
+            format!("全部插件均被跳过：\n{}", skipped_notes.join("\n"))
+        });
     }
 
-    let dirs: Vec<PathBuf> = plans
+    let actionable: Vec<UpdatePlan> = plans.into_iter().filter(|pl| pl.needs_change).collect();
+    if actionable.is_empty() {
+        let mut msg = "已是目标版本，未修改依赖或停止服务。".to_string();
+        if !skipped_notes.is_empty() {
+            msg.push_str(&format!("\n已跳过 {} 项：\n{}", skipped_notes.len(), skipped_notes.join("\n")));
+        }
+        return Ok(msg);
+    }
+
+    let dirs: Vec<PathBuf> = actionable
         .iter()
         .map(|pl| PathBuf::from(&pl.plugin.profile_dir))
         .collect();
-    let label = format!("更新 {} 个插件", plans.len());
+    let label = if actionable.len() == 1 {
+        format!("更新插件 {}", actionable[0].plugin.name)
+    } else {
+        format!("更新 {} 个插件", actionable.len())
+    };
     let timeout_mins = cfg.update_timeout_minutes;
+    let total_act = actionable.len();
 
-    run_maintenance(cfg, dirs, &label, false, || async {
+    let mut result_msg = run_maintenance(cfg, dirs, &label, false, || async {
         let mut details = Vec::new();
-        for pl in plans.iter().filter(|p| p.needs_change) {
+        for (idx, pl) in actionable.iter().enumerate() {
+            if let Some(cb) = on_progress {
+                cb(idx, total_act, &format!("正在安装 {} → {}", pl.plugin.name, pl.install_spec));
+            }
             let pdir = PathBuf::from(&pl.plugin.profile_dir);
             let before = plugins::installed_version(&pdir, &pl.plugin.name);
             let args = vec![
@@ -689,11 +750,111 @@ pub async fn update_plugins(
                 }
             }
             lockfiles::restore_tracking_spec(&pdir, &pl.plugin.name, &pl.intent_spec)?;
+            if let Some(cb) = on_progress {
+                cb(idx + 1, total_act, &format!("已更新 {}：{before} → {after}", pl.plugin.name));
+            }
             details.push(format!("{}：{before} → {after}（声明 {}）", pl.plugin.name, pl.intent_spec));
         }
         Ok(details.join("\n"))
     })
-    .await
+    .await?;
+
+    if !skipped_notes.is_empty() {
+        result_msg.push_str(&format!(
+            "\n\n已跳过 {} 项：\n{}",
+            skipped_notes.len(),
+            skipped_notes.join("\n")
+        ));
+    }
+    Ok(result_msg)
+}
+
+/// 安装新插件到指定 profile（支持 npm 包名/范围或 github:owner/repo）。
+/// Web 优先使用官方 CLI `dsh plugin add`；Desktop 或回退走 `pnpm add`。
+pub async fn install_plugin(
+    cfg: &AppConfig,
+    profile_name: &str,
+    spec_input: &str,
+    on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
+) -> Result<String, String> {
+    let trimmed = spec_input.trim();
+    if trimmed.is_empty() || !semver_dsh::valid_spec(trimmed) {
+        return Err("插件名称或声明无效（例如 dsh-context、@scope/pkg 或 github:owner/repo）。".to_string());
+    }
+    let profile_dir = cfg.profiles_root().join(profile_name);
+    if !profile_dir.join("package.json").is_file() {
+        return Err(format!("profile 不存在：{profile_name}"));
+    }
+    let timeout_mins = cfg.update_timeout_minutes;
+    let bin_js = cfg.dsh_bin_js();
+    let home = cfg.home_base();
+    let app_dir = PathBuf::from(&cfg.dsh_app_dir);
+
+    if let Some(cb) = on_progress {
+        cb(0, 1, &format!("正在安装 {trimmed} 到 {profile_name}…"));
+    }
+
+    let msg = run_maintenance(
+        cfg,
+        vec![profile_dir.clone()],
+        &format!("安装 {trimmed} ({profile_name})"),
+        false,
+        || async {
+            let mut used_cli = false;
+            let mut cli_err = String::new();
+            if profile_name == "web" && bin_js.is_file() {
+                let mut cli = CommandSpec::new(
+                    crate::command::node_executable(),
+                    vec![
+                        bin_js.to_string_lossy().into_owned(),
+                        "plugin".to_string(),
+                        "--profile".to_string(),
+                        profile_name.to_string(),
+                        "add".to_string(),
+                        trimmed.to_string(),
+                    ],
+                    &app_dir,
+                );
+                cli.env
+                    .insert("DSH_HOME".to_string(), home.to_string_lossy().into_owned());
+                let res = run_command(&cli, Duration::from_secs(timeout_mins * 60), None).await;
+                if res.ok() {
+                    used_cli = true;
+                } else {
+                    cli_err = describe_failure("官方 CLI 安装", &format!("dsh plugin add {trimmed}"), &res);
+                }
+            }
+            if !used_cli {
+                let args = vec![
+                    "add".to_string(),
+                    trimmed.to_string(),
+                    "--reporter=append-only".to_string(),
+                ];
+                let res = plugins::run_pnpm(&profile_dir, args.clone(), timeout_mins, None).await?;
+                if !res.ok() {
+                    let pnpm_err = describe_failure(
+                        &format!("安装 {trimmed}"),
+                        &format!("pnpm {}", args.join(" ")),
+                        &res,
+                    );
+                    return Err(if cli_err.is_empty() {
+                        pnpm_err
+                    } else {
+                        format!("{cli_err}\n{pnpm_err}")
+                    });
+                }
+            }
+            if let Some(cb) = on_progress {
+                cb(1, 1, &format!("已完成安装 {trimmed}"));
+            }
+            Ok(format!(
+                "已将 {trimmed} 安装到 {profile_name}{}。",
+                if used_cli { "（已通过官方 CLI 自动登记 bundle）" } else { "（via pnpm）" }
+            ))
+        },
+    )
+    .await?;
+    Ok(msg)
 }
 
 /// 彻底卸载插件：Web 优先走官方 `dsh plugin --profile web remove`，Desktop 或回落场景走 `pnpm remove` 并清理 bundles。

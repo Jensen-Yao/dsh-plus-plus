@@ -295,3 +295,44 @@ tbody tr:last-child td { border-bottom: 0; }
   border-radius: 14px; padding: 20px; box-shadow: var(--shadow);
 }
 .modal-msg { margin-top: 8px; color: var(--text-sec); line-height: 1.5; white-space: pre-wrap; }
+
+/* Plugin update UX enhancements */
+.progress-strip {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+.progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.progress-msg { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.progress-track { height: 6px; border-radius: 99px; background: var(--bg-hover); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: 99px; background: var(--primary); transition: width 0.2s ease; }
+
+.pill-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 99px;
+  border: 1px solid var(--border); background: var(--bg-surface);
+  color: var(--text-sec); font: inherit; font-size: 12px; cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.pill:hover { background: var(--bg-hover); color: var(--text); }
+.pill.active { background: var(--bg-selected); color: var(--primary); border-color: var(--primary); font-weight: 600; }
+.pill-cnt {
+  display: inline-block; min-width: 17px; text-align: center;
+  padding: 0 5px; border-radius: 99px; font-size: 10.5px;
+  background: rgba(10, 132, 255, 0.18); color: var(--primary); font-weight: 650;
+}
+.ver-arrow { color: var(--primary); font-weight: 700; margin: 0 4px; }
+.ver-new { color: var(--primary); font-weight: 650; }
+tr.row-update { background: rgba(10, 132, 255, 0.06); }
+tr.row-update:hover { background: rgba(10, 132, 255, 0.11); }
+.cell-actions { display: flex; gap: 5px; align-items: center; flex-wrap: nowrap; }
