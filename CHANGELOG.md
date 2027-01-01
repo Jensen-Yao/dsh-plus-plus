@@ -1,3 +1,21 @@
+# 4.0.0 - 2027-01-01 (Rust + Tauri v2 重写)
+
+- **架构全面重写为 Rust + Tauri v2（WebView2）**：单可执行文件约 8.87 MB、零 .NET Desktop Runtime 依赖，主进程冷启动常驻内存 ~30.9 MB；内嵌全部前端与运行脚本（`runtime-host.mjs`、`mcp-schema-sanitizer.mjs`、`compat-polyfill.js`）。
+- **彻底移除 Freebuff**：删除 `Freebuff` 界面、服务与配置项，无缝兼容现有 `%APPDATA%\dsh-control\config.json`（自动忽略并丢弃废弃 `FreebuffDir` / `FreebuffDocker`）。
+- **根治进程树与锁管理顽疾**：
+  - 使用原生 Win32 API（`CreateToolhelp32Snapshot` / `GetExtendedTcpTable`）探测进程树与监听端口；停服务与停桌面版时自底向上整树清理，并自动清理父进程已死的逃逸 `dsh-cua-windows.exe` 孤儿进程。
+  - 启动预检与健康检查新增**孤儿锁文件检测与自动清理**（如 `~/.dsh/.credentials.yaml.lock`）。
+  - 端口被非本宿主启动的 DSH 占用时，识别并支持「代为停止外部 DSH」接管。
+  - 启动失败日志若命中 `relay lease: failed` / `rate-limited`，直接提示官方 relay 限流，不误报插件故障。
+- **结构化 YAML 与 MCP 风险管控**：
+  - 以 `serde_yaml` 替代 YamlDotNet 读写 `cordis.patch.yml`，写出时严禁尾部 `...`；新增「补丁与 MCP」独立页面，可视化开关 `disabled` / `autoTunnel`，结构化插入/移除 MCP schema 清洗代理，并自动检测重名 `serverName` 与 `npx` 孤儿进程链风险。
+- **补齐双端插件与兼容管理流**：
+  - 新增**插件卸载**（Web 优先走官方 CLI，Desktop 走 pnpm 并清理 `bundles`）。
+  - 新增**兼容豁免（`compatibility.json`）独立管理页**与 `--compat renew` 一键续期到当前内核。
+  - 新增维护记录**「标记已失效解锁」**（`--dismiss-recovery`），不再因过期中断记录永久封死维护。
+  - 保持 3.8.7 默认浮动声明（`^x.y.z`）、DSH 7.8.6 预发布 semver 对齐、双基准 `app.asar` 解析与桌面三方合并保留 `@deepseek-ai/*` 官方依赖。
+- **验证**：`cargo test --lib` 4 组全过（含 18/18 内置 self-test、MCP insert 清洗代理、豁免续期、桌面同步保留官方依赖）；实机部署 `F:\SelfSoftware\dsh++\dsh-plus-plus.exe`（回滚副本 `backups\dsh-plus-plus-3.8.7.exe`），`--smoke` / `--service status` / `--desktop status` / `--compat list` / `--session-history` / `--health`（0 错误 1 提醒 22 通过，真实检出 `drawio` 的 `npx` 风险）与 GUI 启动全部通过。
+
 # 3.8.7 - 2026-12-30
 
 - 插件更新不再把版本钉死：固定在精确版本的插件只要有新版就能勾选，「更新所选」一键升级到远端最新，npm 插件的声明同时改为 `^` 浮动范围；命令行 `--plugin-latest <插件名> [profile]` 默认同样写浮动声明（第 4 个参数写 `pin` 才固定）。单个插件的「升级到最新」弹窗保留，仍可自选固定或浮动。

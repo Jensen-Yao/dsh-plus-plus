@@ -1,0 +1,842 @@
+const invoke = window.__TAURI__.core.invoke;
+
+const PAGE_TITLES = {
+  overview: '服务总览',
+  desktop: '桌面版',
+  plugins: '插件管理',
+  compat: '兼容豁免',
+  patches: '补丁与 MCP',
+  updates: '版本与备份',
+  remote: '远程连接',
+  settings: '启动设置',
+  storage: '数据与路径',
+  diagnostics: '诊断与日志',
+  sessions: '会话记录',
+};
+
+const state = {
+  cfg: null,
+  overview: null,
+  plugins: [],
+  selectedPlugins: new Set(),
+  activePlugin: null,
+  sessions: [],
+  activeSession: null,
+  healthReport: null,
+  history: [],
+  activeHistory: null,
+  desktopUpdateInfo: null,
+  patchData: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+  return String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+let toastTimer = null;
+function toast(msg, isErr = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.toggle('err', isErr);
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), isErr ? 5500 : 3200);
+}
+
+function showModal({ title, message, input = false, defaultValue = '', confirmText = '确定' }) {
+  return new Promise((resolve) => {
+    $('modalTitle').textContent = title;
+    $('modalMessage').textContent = message;
+    const inp = $('modalInput');
+    inp.style.display = input ? 'block' : 'none';
+    inp.value = defaultValue;
+    $('modalConfirm').textContent = confirmText;
+    $('modalBackdrop').classList.add('open');
+    const close = (val) => {
+      $('modalBackdrop').classList.remove('open');
+      $('modalConfirm').onclick = null;
+      $('modalCancel').onclick = null;
+      resolve(val);
+    };
+    $('modalConfirm').onclick = () => close(input ? inp.value.trim() : true);
+    $('modalCancel').onclick = () => close(null);
+  });
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制到剪贴板');
+  } catch {
+    toast('复制失败', true);
+  }
+}
+
+function applyThemeAndGlass(cfg) {
+  document.documentElement.dataset.theme = cfg.Theme === 'light' ? 'light' : 'dark';
+  document.documentElement.classList.toggle('no-glass', !cfg.LiquidGlass);
+  $('brandMark').classList.toggle('animated', Boolean(cfg.AnimateBrand));
+}
+
+function switchPage(page) {
+  document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
+  document.querySelectorAll('.page').forEach((s) => s.classList.toggle('active', s.id === `page-${page}`));
+  $('breadcrumb').textContent = `工作空间 / ${PAGE_TITLES[page] || page}`;
+  if (page === 'overview') refreshOverview();
+  if (page === 'desktop') refreshDesktop();
+  if (page === 'plugins') loadPlugins();
+  if (page === 'compat') refreshCompat();
+  if (page === 'patches') refreshPatches();
+  if (page === 'updates') refreshUpdates();
+  if (page === 'remote') refreshRemote();
+  if (page === 'settings') loadSettingsForm();
+  if (page === 'storage') refreshStorage();
+  if (page === 'diagnostics') refreshDiagnosticsLog();
+  if (page === 'sessions') refreshSessions();
+}
+
+/* ==================== Overview ==================== */
+async function refreshOverview() {
+  try {
+    const ov = await invoke('get_overview');
+    state.overview = ov;
+    $('versionText').textContent = `v${ov.app_version}`;
+    const s = ov.service;
+    const dotClass = s.running ? (s.owned ? 'ok' : 'warn') : '';
+    $('sidebarDot').className = `dot ${dotClass}`;
+    $('sidebarStatus').textContent = s.running ? (s.owned ? 'Web 运行中' : '外部 DSH 运行中') : 'Web 已停止';
+    $('ovDot').className = `dot lg ${dotClass}`;
+    $('ovSvcState').textContent = s.running ? (s.owned ? '运行中' : '外部占用') : '已停止';
+    $('ovSvcFoot').textContent = s.running ? `端口 ${s.port} · PID ${s.pid}` : `端口 ${s.port} 未监听`;
+    $('ovKernel').textContent = ov.kernel_version || '未找到';
+    $('ovProfiles').textContent = ov.kernel_error || ov.profile_summary;
+    $('ovDesktop').textContent = ov.desktop.state;
+    $('ovDeskFoot').textContent = `${ov.desktop.version || '未知'} · ${ov.desktop.process_count} 进程`;
+    $('ovLocalUrl').textContent = s.local_url;
+    $('ovRemoteUrl').textContent = s.remote_url;
+    $('ovBind').textContent = s.bind || (state.cfg?.Mode === 'local' ? '127.0.0.1' : '自动选择网卡');
+    $('ovLogBox').textContent = ov.log_tail || '暂无输出';
+    $('btnSvcForceStop').style.display = s.running && !s.owned && s.foreign_is_dsh ? 'inline-flex' : 'none';
+
+    const alerts = [];
+    if (ov.orphan_locks?.length) {
+      alerts.push(`<div class="alert err"><span>发现 ${ov.orphan_locks.length} 个孤儿锁文件（可能导致启动卡死）</span><button class="btn sm secondary" id="ovCleanLocksBtn">立即清理</button></div>`);
+    }
+    if (ov.pending_recoveries > 0) {
+      alerts.push(`<div class="alert warn"><span>有 ${ov.pending_recoveries} 个待恢复/中断的维护任务锁定了后续维护</span><button class="btn sm secondary" id="ovGoUpdatesBtn">前往处理</button></div>`);
+    }
+    if (s.relay_rate_limited) {
+      alerts.push(`<div class="alert warn"><span>检测到官方 relay 限流日志（relay lease failed / rate-limited），请等待 2–5 分钟后重启</span></div>`);
+    }
+    $('overviewAlerts').innerHTML = alerts.join('');
+    if ($('ovCleanLocksBtn')) $('ovCleanLocksBtn').onclick = async () => {
+      try { toast(await invoke('clean_orphan_locks_cmd')); refreshOverview(); } catch (e) { toast(String(e), true); }
+    };
+    if ($('ovGoUpdatesBtn')) $('ovGoUpdatesBtn').onclick = () => switchPage('updates');
+  } catch (e) {
+    toast(`刷新总览失败：${e}`, true);
+  }
+}
+
+async function runSvcAction(action, force = false) {
+  try {
+    toast(await invoke('service_action', { action, forceForeign: force }));
+    refreshOverview();
+  } catch (e) {
+    toast(String(e), true);
+    refreshOverview();
+  }
+}
+
+/* ==================== Desktop ==================== */
+async function refreshDesktop() {
+  try {
+    const st = await invoke('get_desktop_status');
+    $('deskState').textContent = st.state;
+    $('deskProcs').textContent = `${st.process_count} 进程`;
+    $('deskVersion').textContent = st.version || '—';
+    $('deskLedger').textContent = `看板锁：${st.task_ledger_owner}`;
+    const rows = await invoke('get_profile_comparison');
+    const onlyDiff = $('cmpOnlyDiff').checked;
+    const filtered = onlyDiff ? rows.filter((r) => r.diff) : rows;
+    $('cmpBody').innerHTML = filtered.length
+      ? filtered.map((r) => `
+        <tr title="${esc(r.detail)}">
+          <td><div class="cell-title">${esc(r.name)}</div></td>
+          <td class="mono">${esc(r.web_version)}</td>
+          <td class="mono">${esc(r.desktop_version)}</td>
+          <td><span class="badge ${r.diff ? 'warn' : 'ok'}">${esc(r.state)}</span></td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="muted">没有差异</td></tr>';
+  } catch (e) { toast(`刷新桌面状态失败：${e}`, true); }
+}
+
+/* ==================== Plugins ==================== */
+async function loadPlugins() {
+  try {
+    const profiles = await invoke('get_profiles');
+    const prevMap = new Map(state.plugins.map((p) => [`${p.profile}:${p.name}`, p]));
+    state.plugins = [];
+    const sel = $('plugProfile');
+    const oldProfile = sel.value || 'web';
+    sel.innerHTML = '<option value="all">全部 Profile</option>' + profiles.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
+    sel.value = profiles.some((p) => p.name === oldProfile) ? oldProfile : (profiles[0]?.name || 'all');
+    for (const pr of profiles) {
+      for (const p of pr.plugins) {
+        const old = prevMap.get(`${p.profile}:${p.name}`);
+        if (old && old.checked_at && old.installed === p.installed && old.spec === p.spec) {
+          Object.assign(p, {
+            latest: old.latest, detail: old.detail, target_version: old.target_version,
+            target_commit: old.target_commit, check_error: old.check_error,
+            status_label: old.status_label, has_update: old.has_update, can_advance: old.can_advance,
+            can_select: old.can_select, checked_at: old.checked_at,
+          });
+        }
+        state.plugins.push(p);
+      }
+    }
+    renderPlugins();
+  } catch (e) { toast(`读取插件失败：${e}`, true); }
+}
+
+function filteredPlugins() {
+  const q = $('plugSearch').value.trim().toLowerCase();
+  const pr = $('plugProfile').value;
+  const f = $('plugFilter').value;
+  return state.plugins.filter((p) => {
+    if (pr && pr !== 'all' && p.profile !== pr) return false;
+    if (q && !(`${p.name} ${p.source_label} ${p.installed} ${p.spec}`.toLowerCase().includes(q))) return false;
+    if (f === 'updatable') return p.can_select;
+    if (f === 'has-update') return p.has_update;
+    if (f === 'pinned') return p.is_pinned;
+    if (f === 'local') return p.is_local;
+    if (f === 'core') return p.is_core;
+    if (f === 'issue') return Boolean(p.source_issue || p.check_error || p.kernel_blocked);
+    if (f === 'exempt') return p.is_exempt;
+    if (f === 'indirect') return p.is_indirect;
+    return true;
+  });
+}
+
+function renderPlugins() {
+  const list = filteredPlugins();
+  const updates = list.filter((p) => p.has_update).length;
+  $('pluginStatText').textContent = `显示 ${list.length} 项 · 有新版 ${updates} 项 · 已选 ${state.selectedPlugins.size} 项`;
+  $('plugBody').innerHTML = list.map((p) => {
+    const key = `${p.profile}:${p.name}`;
+    const checked = state.selectedPlugins.has(key) ? 'checked' : '';
+    const active = state.activePlugin && `${state.activePlugin.profile}:${state.activePlugin.name}` === key ? 'selected' : '';
+    const badgeCls = p.source_issue || p.check_error || p.kernel_blocked ? 'err'
+      : p.has_update ? 'blue' : p.is_exempt ? 'warn' : 'ok';
+    return `<tr class="${active}" data-key="${esc(key)}" title="${esc(p.description)}">
+      <td><input type="checkbox" class="plug-chk" data-key="${esc(key)}" ${p.can_select ? '' : 'disabled'} ${checked} /></td>
+      <td><div class="cell-title">${esc(p.name)}</div><div class="cell-sub">${esc(p.profile)} · ${esc(p.source_label)} · 声明 ${esc(p.spec)}</div></td>
+      <td class="mono">${esc(p.installed || '—')}</td>
+      <td class="mono">${esc(p.latest)}</td>
+      <td><span class="badge ${badgeCls}">${esc(p.status_label)}</span>${p.is_exempt ? '<span class="badge warn">已豁免</span>' : ''}</td>
+    </tr>`;
+  }).join('');
+
+  $('plugBody').querySelectorAll('tr').forEach((tr) => {
+    tr.onclick = (ev) => {
+      if (ev.target.classList.contains('plug-chk')) return;
+      const key = tr.dataset.key;
+      state.activePlugin = state.plugins.find((p) => `${p.profile}:${p.name}` === key) || null;
+      updatePluginButtons();
+      renderPlugins();
+    };
+  });
+  $('plugBody').querySelectorAll('.plug-chk').forEach((chk) => {
+    chk.onchange = () => {
+      if (chk.checked) state.selectedPlugins.add(chk.dataset.key);
+      else state.selectedPlugins.delete(chk.dataset.key);
+      $('pluginStatText').textContent = `显示 ${list.length} 项 · 有新版 ${updates} 项 · 已选 ${state.selectedPlugins.size} 项`;
+    };
+  });
+  updatePluginButtons();
+}
+
+function updatePluginButtons() {
+  const p = state.activePlugin;
+  $('btnPlugLatest').disabled = !(p && p.can_advance);
+  $('btnPlugSpec').disabled = !(p && !p.is_indirect && !p.is_core);
+  $('btnPlugExempt').disabled = !(p && !p.is_indirect && !p.is_core && p.installed);
+  $('btnPlugUninstall').disabled = !(p && !p.is_indirect && !p.is_core);
+  $('plugDetail').textContent = p ? p.description.replaceAll('\n', ' · ') : '选择插件查看声明与操作（默认升级写浮动 ^ 声明）';
+}
+
+/* ==================== Compat Exemptions ==================== */
+async function refreshCompat() {
+  try {
+    const list = await invoke('list_exemptions_cmd');
+    $('compatBody').innerHTML = list.length
+      ? list.map((e) => `<tr>
+          <td>${esc(e.profile)}</td>
+          <td class="mono">${esc(e.package_key)}</td>
+          <td class="mono">${esc(e.runtimes.join(', '))}</td>
+          <td><span class="badge ${e.covers_current_kernel ? 'ok' : 'err'}">${e.covers_current_kernel ? '已覆盖当前内核' : '已过期'}</span></td>
+          <td><button class="btn sm danger-ghost compat-del" data-profile="${esc(e.profile)}" data-key="${esc(e.package_key)}">移除</button></td>
+        </tr>`).join('')
+      : '<tr><td colspan="5" class="muted">暂无豁免记录</td></tr>';
+    $('compatBody').querySelectorAll('.compat-del').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          toast(await invoke('remove_exemption_cmd', { profileName: b.dataset.profile, packageKey: b.dataset.key, kernelVersion: null }));
+          refreshCompat();
+        } catch (err) { toast(String(err), true); }
+      };
+    });
+  } catch (e) { toast(`读取豁免失败：${e}`, true); }
+}
+
+/* ==================== Patches & MCP ==================== */
+async function refreshPatches() {
+  try {
+    const data = await invoke('get_patch_overview');
+    state.patchData = data;
+    const card = (label, st) => {
+      const cls = st.level === '错误' ? 'err' : st.level === '注意' ? 'warn' : 'ok';
+      return `<div class="metric-card">
+        <div class="metric-label">${label} Overlay Patch</div>
+        <div class="metric-value row"><span class="dot lg ${cls}"></span><span>${esc(st.level)}</span></div>
+        <div class="metric-foot">${esc(st.entry_count)} 个条目 ${st.duplicates.length ? '· 重复 ' + esc(st.duplicates.join(',')) : ''}</div>
+      </div>`;
+    };
+    $('patchStatusCards').innerHTML =
+      card('全局', data.global_status) + card('Web', data.web_status) + card('Desktop', data.desktop_status);
+
+    renderMcpRows(data.mcp_servers.map((s) => ({ server: s, status: s.disabled ? '已禁用' : s.protected ? '已防护' : '待探测', bad_tools: 0, tools: 0 })));
+    renderPatchEntries();
+  } catch (e) { toast(`读取补丁与 MCP 失败：${e}`, true); }
+}
+
+function renderMcpRows(rows) {
+  $('mcpBody').innerHTML = rows.length
+    ? rows.map((r) => {
+        const s = r.server;
+        const badges = [];
+        if (s.disabled) badges.push('<span class="badge">已禁用</span>');
+        else if (s.protected) badges.push('<span class="badge ok">已挂清洗代理</span>');
+        else if (r.bad_tools > 0) badges.push(`<span class="badge err">${r.bad_tools}/${r.tools} 工具需清洗</span>`);
+        else badges.push(`<span class="badge blue">${esc(r.status)}</span>`);
+        if (s.duplicate_name) badges.push('<span class="badge err">重名 serverName</span>');
+        if (s.npx_risk) badges.push('<span class="badge warn">npx 孤儿风险</span>');
+        return `<tr>
+          <td><div class="cell-title">${esc(s.server_name)}</div></td>
+          <td class="mono">${esc(s.id)}</td>
+          <td class="mono" title="${esc(s.command + ' ' + s.args.join(' '))}">${esc(s.command.split(/[\\/]/).pop())}</td>
+          <td>${badges.join('')}</td>
+          <td>
+            <button class="btn sm ghost mcp-toggle" data-id="${esc(s.id)}" data-dis="${!s.disabled}">${s.disabled ? '启用' : '禁用'}</button>
+            ${!s.protected && !s.disabled ? `<button class="btn sm secondary mcp-san" data-id="${esc(s.id)}">插代理</button>` : ''}
+            <button class="btn sm danger-ghost mcp-del" data-id="${esc(s.id)}">移除</button>
+          </td>
+        </tr>`;
+      }).join('')
+    : '<tr><td colspan="5" class="muted">未配置 stdio MCP server</td></tr>';
+
+  $('mcpBody').querySelectorAll('.mcp-toggle').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        toast(await invoke('toggle_patch_disabled', { scope: 'global', entryId: b.dataset.id, disabled: b.dataset.dis === 'true' }));
+        refreshPatches();
+      } catch (e) { toast(String(e), true); }
+    };
+  });
+  $('mcpBody').querySelectorAll('.mcp-san').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        toast(await invoke('attach_mcp_sanitizer_cmd', { serverId: b.dataset.id }));
+        refreshPatches();
+      } catch (e) { toast(String(e), true); }
+    };
+  });
+  $('mcpBody').querySelectorAll('.mcp-del').forEach((b) => {
+    b.onclick = async () => {
+      const ok = await showModal({ title: '移除 MCP 条目', message: `确定从全局 cordis.patch.yml 移除「${b.dataset.id}」？（会自动备份）`, confirmText: '移除' });
+      if (!ok) return;
+      try {
+        toast(await invoke('remove_patch_entry', { scope: 'global', entryId: b.dataset.id }));
+        refreshPatches();
+      } catch (e) { toast(String(e), true); }
+    };
+  });
+}
+
+function renderPatchEntries() {
+  if (!state.patchData) return;
+  const scope = $('patchScopeFilter').value;
+  const list = state.patchData.entries.filter((e) => scope === 'all' || e.scope === scope);
+  $('patchBody').innerHTML = list.length
+    ? list.map((e) => `<tr>
+        <td><span class="badge">${esc(e.scope)}</span></td>
+        <td class="mono">${esc(e.id || '—')}</td>
+        <td class="cell-sub">${esc(e.raw_summary)}</td>
+        <td>
+          ${e.id ? `<button class="btn sm ghost patch-tgl" data-scope="${esc(e.scope)}" data-id="${esc(e.id)}" data-dis="${!e.disabled}">${e.disabled ? '启用' : '禁用'}</button>` : ''}
+          ${e.auto_tunnel !== null && e.id ? `<button class="btn sm secondary patch-tun" data-scope="${esc(e.scope)}" data-id="${esc(e.id)}" data-en="${!e.auto_tunnel}">${e.auto_tunnel ? '关隧道' : '开隧道'}</button>` : ''}
+        </td>
+      </tr>`).join('')
+    : '<tr><td colspan="4" class="muted">没有条目</td></tr>';
+  $('patchBody').querySelectorAll('.patch-tgl').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        toast(await invoke('toggle_patch_disabled', { scope: b.dataset.scope, entryId: b.dataset.id, disabled: b.dataset.dis === 'true' }));
+        refreshPatches();
+      } catch (err) { toast(String(err), true); }
+    };
+  });
+  $('patchBody').querySelectorAll('.patch-tun').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        toast(await invoke('toggle_patch_auto_tunnel', { scope: b.dataset.scope, entryId: b.dataset.id, enabled: b.dataset.en === 'true' }));
+        refreshPatches();
+      } catch (err) { toast(String(err), true); }
+    };
+  });
+}
+
+/* ==================== Updates & Backups ==================== */
+async function refreshUpdates() {
+  try {
+    const ov = await invoke('get_overview');
+    $('updKernelLocal').textContent = `当前内核版本：${ov.kernel_version || '未知'}`;
+    const backups = await invoke('list_backups_cmd');
+    $('backupSelect').innerHTML = backups.length
+      ? backups.map((b) => `<option value="${esc(b.path)}">${esc(b.created.slice(0, 16).replace('T', ' '))} · ${esc(b.label)}</option>`).join('')
+      : '<option value="">暂无恢复点</option>';
+    const hist = await invoke('list_history_cmd');
+    state.history = hist;
+    $('histBody').innerHTML = hist.length
+      ? hist.map((r) => `<tr data-id="${esc(r.id)}" class="${state.activeHistory?.id === r.id ? 'selected' : ''}">
+          <td class="mono">${esc(r.created.slice(0, 16).replace('T', ' '))}</td>
+          <td>${esc(r.label)}</td>
+          <td><span class="badge ${r.needs_recovery ? 'err' : r.outcome === '完成' ? 'ok' : 'warn'}">${esc(r.needs_recovery ? '待恢复' : r.outcome)}</span></td>
+          <td class="cell-sub">${esc(r.stage)}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="muted">暂无维护记录</td></tr>';
+    $('histBody').querySelectorAll('tr').forEach((tr) => {
+      tr.onclick = () => {
+        state.activeHistory = state.history.find((r) => r.id === tr.dataset.id) || null;
+        $('btnHistRecover').disabled = !state.activeHistory?.needs_recovery;
+        $('btnHistDismiss').disabled = !state.activeHistory?.needs_recovery;
+        $('histBody').querySelectorAll('tr').forEach((row) => row.classList.toggle('selected', row === tr));
+      };
+    });
+  } catch (e) { toast(`刷新版本与备份失败：${e}`, true); }
+}
+
+/* ==================== Remote ==================== */
+async function refreshRemote() {
+  const ov = state.overview || (await invoke('get_overview'));
+  $('remHeroUrl').textContent = ov.service.remote_url;
+  const mode = state.cfg?.AccessMode || 'ip';
+  document.querySelectorAll('input[name="accessMode"]').forEach((r) => (r.checked = r.value === mode));
+  $('remDisplayHost').value = state.cfg?.DisplayHost || '';
+  const ts = await invoke('get_tailscale_status');
+  $('tsTitle').textContent = ts.title;
+  $('tsDetail').textContent = ts.detail;
+  $('btnTsAction').textContent = ts.fix_label;
+  $('btnTsAction').dataset.action = ts.fix_action;
+}
+
+/* ==================== Settings ==================== */
+async function loadSettingsForm() {
+  const cfg = await invoke('get_config');
+  state.cfg = cfg;
+  $('cfgGlass').checked = Boolean(cfg.LiquidGlass);
+  $('cfgAnimate').checked = Boolean(cfg.AnimateBrand);
+  $('cfgLocalOnly').checked = cfg.Mode === 'local';
+  $('cfgPort').value = cfg.Port;
+  $('cfgRestartAfter').checked = Boolean(cfg.RestartAfterUpdate);
+  $('cfgRequirePairing').checked = Boolean(cfg.RequirePairing);
+  $('cfgAutoTunnel').checked = Boolean(cfg.AutoTunnel);
+  $('cfgCompatPatch').checked = Boolean(cfg.BrowserCompatibilityPatch);
+  $('cfgStartTimeout').value = cfg.StartupTimeoutSeconds;
+  $('cfgUpdateTimeout').value = cfg.UpdateTimeoutMinutes;
+
+  const ov = await invoke('get_overview');
+  const ips = ov.available_ips || [];
+  $('cfgBindHost').innerHTML = `<option value="">自动选择网卡</option>` + ips.map((ip) => `<option value="${esc(ip)}">${esc(ip)}</option>`).join('');
+  $('cfgBindHost').value = cfg.BindHost || '';
+}
+
+/* ==================== Storage ==================== */
+async function refreshStorage() {
+  const rows = await invoke('get_storage_rows');
+  $('storageList').innerHTML = rows.map((r) => `
+    <div class="list-item">
+      <div class="body">
+        <div class="title">${esc(r.name)} ${r.tag ? `<span class="badge blue">${esc(r.tag)}</span>` : ''}</div>
+        <div class="desc">${esc(r.desc)}\n<span class="mono">${esc(r.path)}</span></div>
+      </div>
+      <div class="action-row tight">
+        ${r.can_edit ? `<button class="btn sm secondary stg-edit" data-kind="${esc(r.kind)}" data-path="${esc(r.path)}">修改</button>` : ''}
+        <button class="btn sm ghost stg-open" data-path="${esc(r.path)}">打开</button>
+      </div>
+    </div>`).join('');
+  $('storageList').querySelectorAll('.stg-open').forEach((b) => (b.onclick = () => invoke('open_target', { target: b.dataset.path })));
+  $('storageList').querySelectorAll('.stg-edit').forEach((b) => {
+    b.onclick = async () => {
+      const picked = await invoke('pick_directory', { initial: b.dataset.path });
+      if (!picked) return;
+      const cfg = { ...state.cfg };
+      if (b.dataset.kind === 'dsh') cfg.DshHome = picked;
+      if (b.dataset.kind === 'agents') cfg.AgentsHome = picked;
+      if (b.dataset.kind === 'app') cfg.DshAppDir = picked;
+      if (b.dataset.kind === 'desktop') cfg.DshDesktopDir = picked;
+      state.cfg = await invoke('save_config', { cfg });
+      toast('路径已更新');
+      refreshStorage();
+    };
+  });
+}
+
+/* ==================== Diagnostics ==================== */
+function renderHealth() {
+  const rep = state.healthReport;
+  if (!rep) return;
+  $('healthSummary').textContent = `${rep.summary} · ${rep.checked_at}`;
+  $('btnHealthExport').disabled = false;
+  const only = $('healthOnlyIssues').checked;
+  const list = only ? rep.findings.filter((f) => f.needs_attention) : rep.findings;
+  $('healthList').innerHTML = list.length
+    ? list.map((f) => {
+        const cls = f.level === '错误' ? 'err' : f.level === '注意' ? 'warn' : f.level === '通过' ? 'ok' : '';
+        return `<div class="list-item"><div class="body"><div class="title"><span class="badge ${cls}">${esc(f.level)}</span>${esc(f.area)} / ${esc(f.title)}</div><div class="desc">${esc(f.detail)}</div></div></div>`;
+      }).join('')
+    : '<div class="muted">没有需要处理的问题。</div>';
+}
+
+async function refreshDiagnosticsLog() {
+  $('diagLogBox').textContent = (await invoke('read_log_tail_cmd')) || '暂无日志';
+}
+
+/* ==================== Sessions ==================== */
+async function refreshSessions() {
+  try {
+    const res = await invoke('get_session_history');
+    state.sessions = res.items;
+    $('sessSummary').textContent = `共 ${res.total} 条，显示最近 ${res.items.length} 条${res.unreadable ? `（${res.unreadable} 条不可读）` : ''}`;
+    const workspaces = [...new Set(res.items.map((i) => i.workspace_name))].sort();
+    const curWs = $('sessWorkspace').value;
+    $('sessWorkspace').innerHTML = '<option value="">全部工作目录</option>' + workspaces.map((w) => `<option value="${esc(w)}">${esc(w)}</option>`).join('');
+    $('sessWorkspace').value = workspaces.includes(curWs) ? curWs : '';
+    renderSessions();
+    $('ovRecentSessions').innerHTML = res.items.slice(0, 6).map((i) => `
+      <div class="list-item"><div class="body"><div class="title">${esc(i.title)}</div><div class="desc">${esc(i.workspace_name)} · ${esc(i.updated_text)}</div></div></div>`).join('');
+  } catch (e) { toast(`读取会话失败：${e}`, true); }
+}
+
+function renderSessions() {
+  const q = $('sessSearch').value.trim().toLowerCase();
+  const ws = $('sessWorkspace').value;
+  const list = state.sessions.filter((i) => {
+    if (ws && i.workspace_name !== ws) return false;
+    if (q && !(`${i.title} ${i.workspace} ${i.id}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+  $('sessBody').innerHTML = list.map((i) => `
+    <tr data-id="${esc(i.id)}" class="${state.activeSession?.id === i.id ? 'selected' : ''}">
+      <td><div class="cell-title">${esc(i.title)}</div><div class="cell-sub">${esc(i.workspace || '无工作目录')}</div></td>
+      <td class="mono">${esc(i.updated_text)}</td>
+      <td class="mono">${i.turns}</td>
+      <td><span class="badge ${i.cached ? 'ok' : ''}">${esc(i.status)}</span></td>
+    </tr>`).join('');
+  $('sessBody').querySelectorAll('tr').forEach((tr) => {
+    tr.onclick = () => {
+      state.activeSession = state.sessions.find((i) => i.id === tr.dataset.id) || null;
+      $('btnSessCopy').disabled = !state.activeSession;
+      $('btnSessOpen').disabled = !state.activeSession;
+      $('sessDetail').textContent = state.activeSession ? state.activeSession.directory : '选择会话查看记录路径';
+      $('sessBody').querySelectorAll('tr').forEach((r) => r.classList.toggle('selected', r === tr));
+    };
+  });
+}
+
+/* ==================== Wiring ==================== */
+function bindEvents() {
+  document.querySelectorAll('.nav-item').forEach((b) => (b.onclick = () => switchPage(b.dataset.page)));
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x === b));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${b.dataset.tab}`));
+      if (b.dataset.tab === 'ov-sessions' && state.sessions.length === 0) refreshSessions();
+    };
+  });
+
+  $('btnOpenDshTop').onclick = () => invoke('open_target', { target: 'dsh' });
+  $('btnThemeToggle').onclick = async () => {
+    const cfg = { ...state.cfg, Theme: state.cfg.Theme === 'dark' ? 'light' : 'dark' };
+    state.cfg = await invoke('save_config', { cfg });
+    applyThemeAndGlass(state.cfg);
+  };
+
+  // Overview
+  $('btnSvcStart').onclick = () => runSvcAction('start');
+  $('btnSvcRestart').onclick = () => runSvcAction('restart');
+  $('btnSvcStop').onclick = () => runSvcAction('stop');
+  $('btnSvcForceStop').onclick = async () => {
+    const ok = await showModal({ title: '代为停止外部 DSH', message: '将强制终止占着端口的外部 DSH 进程树，是否继续？', confirmText: '停止并接管' });
+    if (ok) runSvcAction('stop', true);
+  };
+  $('btnSvcOpen').onclick = () => invoke('open_target', { target: 'dsh' });
+  $('ovLocalUrl').onclick = () => copyText($('ovLocalUrl').textContent);
+  $('ovRemoteUrl').onclick = () => copyText($('ovRemoteUrl').textContent);
+
+  // Desktop
+  $('btnDeskStart').onclick = async () => { try { toast(await invoke('desktop_action', { action: 'start' })); refreshDesktop(); } catch (e) { toast(String(e), true); } };
+  $('btnDeskStop').onclick = async () => { try { toast(await invoke('desktop_action', { action: 'stop' })); refreshDesktop(); } catch (e) { toast(String(e), true); } };
+  $('btnDeskRestart').onclick = async () => { try { toast(await invoke('desktop_action', { action: 'restart' })); refreshDesktop(); } catch (e) { toast(String(e), true); } };
+  $('btnDeskSync').onclick = async () => {
+    const ok = await showModal({ title: '从 Web 同步配置', message: '按条目级三方合并同步插件与配置（保留桌面端本地改动与 @deepseek-ai/* 官方依赖，受桌面内核约束）。是否开始？', confirmText: '开始同步' });
+    if (!ok) return;
+    toast('正在同步配置…');
+    try { toast(await invoke('desktop_action', { action: 'sync-web' })); refreshDesktop(); } catch (e) { toast(String(e), true); }
+  };
+  $('btnDeskCheckUpd').onclick = async () => {
+    const st = await invoke('check_desktop_update');
+    if (st.error) { $('deskUpdateState').textContent = '检查失败'; $('deskUpdateFoot').textContent = st.error; return; }
+    state.desktopUpdateInfo = st.latest;
+    if (st.update_available && st.latest) {
+      $('deskUpdateState').textContent = `发现新版 ${st.latest.version}`;
+      $('deskUpdateFoot').textContent = `${Math.round(st.latest.size / 1024 / 1024)} MB`;
+      $('btnDeskInstallUpd').disabled = false;
+    } else {
+      $('deskUpdateState').textContent = '已是最新';
+      $('deskUpdateFoot').textContent = st.current_version;
+      $('btnDeskInstallUpd').disabled = true;
+    }
+  };
+  $('btnDeskInstallUpd').onclick = async () => {
+    if (!state.desktopUpdateInfo) return;
+    toast('正在下载并安装官方桌面版…');
+    try { toast(await invoke('install_desktop_update', { update: state.desktopUpdateInfo })); refreshDesktop(); } catch (e) { toast(String(e), true); }
+  };
+  $('cmpOnlyDiff').onchange = refreshDesktop;
+  $('btnDeskOpenDir').onclick = () => invoke('open_target', { target: state.cfg.DshDesktopDir });
+  $('btnDeskOpenProfile').onclick = () => invoke('open_target', { target: state.overview?.desktop.profile_directory || '' });
+  $('btnDeskOpenLogs').onclick = () => invoke('open_target', { target: 'desktop-logs' });
+  $('btnDeskOpenCrash').onclick = () => invoke('open_target', { target: 'desktop-crash' }).catch((e) => toast(String(e), true));
+
+  // Plugins
+  $('plugSearch').oninput = renderPlugins;
+  $('plugProfile').onchange = renderPlugins;
+  $('plugFilter').onchange = renderPlugins;
+  $('plugSelectAll').onchange = () => {
+    const check = $('plugSelectAll').checked;
+    filteredPlugins().filter((p) => p.can_select).forEach((p) => {
+      const k = `${p.profile}:${p.name}`;
+      if (check) state.selectedPlugins.add(k); else state.selectedPlugins.delete(k);
+    });
+    renderPlugins();
+  };
+  $('btnPlugRefresh').onclick = loadPlugins;
+  $('btnPlugCheck').onclick = async () => {
+    const pr = $('plugProfile').value || 'web';
+    toast('正在查询远端插件版本…');
+    try {
+      const res = await invoke('check_plugins_remote', { profileName: pr });
+      const map = new Map(res.plugins.map((p) => [`${p.profile}:${p.name}`, p]));
+      state.plugins = state.plugins.map((p) => map.get(`${p.profile}:${p.name}`) || p);
+      renderPlugins();
+      toast(`检查完成：${res.summary.count} 项 · 有新版 ${res.summary.updates} · 失败 ${res.summary.failed}`);
+    } catch (e) { toast(String(e), true); }
+  };
+  $('btnPlugUpdateSel').onclick = async () => {
+    const chosen = state.plugins.filter((p) => state.selectedPlugins.has(`${p.profile}:${p.name}`));
+    if (!chosen.length) { toast('请先勾选要更新的插件', true); return; }
+    const ok = await showModal({ title: '更新所选插件', message: `将更新 ${chosen.length} 个插件（固定/范围外项自动改为 ^ 浮动声明）。是否继续？`, confirmText: '更新' });
+    if (!ok) return;
+    toast('正在更新插件…');
+    try {
+      const resIn = chosen.filter((p) => p.can_update && !p.can_advance);
+      const resAdv = chosen.filter((p) => p.can_advance);
+      const msgs = [];
+      if (resIn.length) msgs.push(await invoke('update_plugins_cmd', { targets: resIn, explicitSpec: null, advance: false }));
+      if (resAdv.length) msgs.push(await invoke('update_plugins_cmd', { targets: resAdv, explicitSpec: null, advance: true }));
+      state.selectedPlugins.clear();
+      toast(msgs.join('\n'));
+      loadPlugins();
+    } catch (e) { toast(String(e), true); }
+  };
+  $('btnPlugLatest').onclick = async () => {
+    const p = state.activePlugin;
+    if (!p) return;
+    const ok = await showModal({ title: '升级到最新', message: `将 ${p.name} 升级到 ${p.latest}，并将声明改为 ${p.advance_declaration}。是否继续？`, confirmText: '升级' });
+    if (!ok) return;
+    try { toast(await invoke('update_plugins_cmd', { targets: [p], explicitSpec: null, advance: true })); loadPlugins(); } catch (e) { toast(String(e), true); }
+  };
+  $('btnPlugSpec').onclick = async () => {
+    const p = state.activePlugin;
+    if (!p) return;
+    const val = await showModal({ title: '指定版本', message: `为 ${p.name} 输入版本、范围或 github:owner/repo#ref：`, input: true, defaultValue: p.spec, confirmText: '安装' });
+    if (!val) return;
+    try { toast(await invoke('update_plugins_cmd', { targets: [p], explicitSpec: val, advance: false })); loadPlugins(); } catch (e) { toast(String(e), true); }
+  };
+  $('btnPlugExempt').onclick = async () => {
+    const p = state.activePlugin;
+    if (!p) return;
+    const k = await showModal({ title: '添加内核豁免', message: `为 ${p.name}@${p.installed} (${p.profile}) 添加豁免内核版本：`, input: true, defaultValue: p.kernel_version, confirmText: '豁免' });
+    if (!k) return;
+    try { toast(await invoke('add_exemption_cmd', { profileName: p.profile, packageKey: `${p.name}@${p.installed}`, kernelVersion: k })); loadPlugins(); } catch (e) { toast(String(e), true); }
+  };
+  $('btnPlugUninstall').onclick = async () => {
+    const p = state.activePlugin;
+    if (!p) return;
+    const ok = await showModal({ title: '卸载插件', message: `确定从 ${p.profile} 彻底卸载 ${p.name}？（会自动备份并清理 bundle 登记）`, confirmText: '卸载' });
+    if (!ok) return;
+    try { toast(await invoke('uninstall_plugin_cmd', { profileName: p.profile, packageName: p.name })); state.activePlugin = null; loadPlugins(); } catch (e) { toast(String(e), true); }
+  };
+  $('btnPlugExport').onclick = async () => {
+    try {
+      const path = await invoke('export_text_file', { defaultName: 'dshpp-plugins.json', content: JSON.stringify(filteredPlugins(), null, 2) });
+      toast(`已导出：${path}`);
+    } catch (e) { toast(String(e), true); }
+  };
+
+  // Compat
+  $('btnCompatRefresh').onclick = refreshCompat;
+  $('btnCompatRenewWeb').onclick = async () => { try { toast(await invoke('renew_exemptions_cmd', { profileName: 'web', targetKernel: null })); refreshCompat(); } catch (e) { toast(String(e), true); } };
+  $('btnCompatRenewDesk').onclick = async () => { try { toast(await invoke('renew_exemptions_cmd', { profileName: 'desktop', targetKernel: null })); refreshCompat(); } catch (e) { toast(String(e), true); } };
+  $('btnCompatAdd').onclick = async () => {
+    const pr = $('compatAddProfile').value;
+    const key = $('compatAddPkg').value.trim();
+    const ver = $('compatAddKernel').value.trim();
+    if (!key || !ver) { toast('请填写插件@版本与目标内核', true); return; }
+    try { toast(await invoke('add_exemption_cmd', { profileName: pr, packageKey: key, kernelVersion: ver })); refreshCompat(); } catch (e) { toast(String(e), true); }
+  };
+
+  // Patches & MCP
+  $('btnPatchRefresh').onclick = refreshPatches;
+  $('patchScopeFilter').onchange = renderPatchEntries;
+  $('btnPatchRepairAll').onclick = async () => { try { toast(await invoke('repair_patch_cmd', { scope: 'all' })); refreshPatches(); } catch (e) { toast(String(e), true); } };
+  $('btnMcpProbeAll').onclick = async () => {
+    toast('正在探测全部 MCP server…');
+    try { renderMcpRows(await invoke('probe_mcp_cmd')); toast('探测完成'); } catch (e) { toast(String(e), true); }
+  };
+
+  // Updates
+  $('btnUpdCheckKernel').onclick = async () => {
+    try {
+      const [latest, next, alpha] = await invoke('get_remote_dsh_versions');
+      $('updKernelRemote').textContent = `正式版 ${latest || '—'} · RC ${next || '—'} · 预览版 ${alpha || '—'}`;
+      $('btnUpdStable').disabled = !latest;
+      $('btnUpdNext').disabled = !next;
+      $('btnUpdAlpha').disabled = !alpha;
+    } catch (e) { toast(String(e), true); }
+  };
+  for (const [id, ch] of [['btnUpdStable', 'latest'], ['btnUpdNext', 'next'], ['btnUpdAlpha', 'alpha']]) {
+    $(id).onclick = async () => {
+      const ok = await showModal({ title: '升级 DSH 内核', message: `将升级内核到 ${ch} 通道并自动同步官方伴随包（先备份）。是否继续？`, confirmText: '升级' });
+      if (!ok) return;
+      toast(`正在升级内核（${ch}）…`);
+      try { toast(await invoke('update_runtime_cmd', { channel: ch })); refreshUpdates(); } catch (e) { toast(String(e), true); }
+    };
+  }
+  $('btnUpdSyncComp').onclick = async () => { try { toast(await invoke('sync_companions_cmd')); refreshUpdates(); } catch (e) { toast(String(e), true); } };
+  $('btnBackupCreate').onclick = async () => { try { const b = await invoke('create_backup_cmd', { label: '手动备份' }); toast(`已创建备份：${b.label}`); refreshUpdates(); } catch (e) { toast(String(e), true); } };
+  $('btnBackupRestore').onclick = async () => {
+    const path = $('backupSelect').value;
+    if (!path) return;
+    const ok = await showModal({ title: '恢复备份', message: '将还原该恢复点并重新安装对应依赖，是否继续？', confirmText: '恢复' });
+    if (!ok) return;
+    try { toast(await invoke('restore_backup_cmd', { backupPath: path })); refreshUpdates(); } catch (e) { toast(String(e), true); }
+  };
+  $('btnHistRecover').onclick = async () => {
+    if (!state.activeHistory) return;
+    try { toast(await invoke('recover_maintenance_cmd', { recordId: state.activeHistory.id })); refreshUpdates(); } catch (e) { toast(String(e), true); }
+  };
+  $('btnHistDismiss').onclick = async () => {
+    if (!state.activeHistory) return;
+    const ok = await showModal({ title: '标记已失效解锁', message: '不回滚当前依赖，仅解除维护锁定（备份目录保留）。确定继续？', confirmText: '解锁' });
+    if (!ok) return;
+    try { toast(await invoke('dismiss_recovery_cmd', { recordId: state.activeHistory.id })); refreshUpdates(); } catch (e) { toast(String(e), true); }
+  };
+
+  // Remote
+  $('btnRemCopy').onclick = () => copyText($('remHeroUrl').textContent);
+  $('remHeroUrl').onclick = () => copyText($('remHeroUrl').textContent);
+  $('btnRemFw').onclick = async () => { try { toast(await invoke('add_firewall_rule_cmd')); } catch (e) { toast(String(e), true); } };
+  document.querySelectorAll('input[name="accessMode"]').forEach((r) => {
+    r.onchange = async () => {
+      const cfg = { ...state.cfg, AccessMode: r.value, Mode: 'lan' };
+      state.cfg = await invoke('save_config', { cfg });
+      toast('连接方式已保存（重启服务生效）');
+      refreshRemote();
+    };
+  });
+  $('remDisplayHost').onblur = async () => {
+    const cfg = { ...state.cfg, DisplayHost: $('remDisplayHost').value.trim() };
+    state.cfg = await invoke('save_config', { cfg });
+  };
+  $('btnTsAction').onclick = async () => {
+    const act = $('btnTsAction').dataset.action;
+    if (!act) return;
+    try { toast(await invoke('tailscale_action_cmd', { action: act })); refreshRemote(); } catch (e) { toast(String(e), true); }
+  };
+
+  // Settings
+  $('btnCfgSave').onclick = async () => {
+    const cfg = {
+      ...state.cfg,
+      LiquidGlass: $('cfgGlass').checked,
+      AnimateBrand: $('cfgAnimate').checked,
+      Mode: $('cfgLocalOnly').checked ? 'local' : 'lan',
+      BindHost: $('cfgBindHost').value,
+      Port: Number($('cfgPort').value) || 3080,
+      RestartAfterUpdate: $('cfgRestartAfter').checked,
+      RequirePairing: $('cfgRequirePairing').checked,
+      AutoTunnel: $('cfgAutoTunnel').checked,
+      BrowserCompatibilityPatch: $('cfgCompatPatch').checked,
+      StartupTimeoutSeconds: Number($('cfgStartTimeout').value) || 60,
+      UpdateTimeoutMinutes: Number($('cfgUpdateTimeout').value) || 15,
+    };
+    state.cfg = await invoke('save_config', { cfg });
+    applyThemeAndGlass(state.cfg);
+    toast('设置已保存');
+  };
+
+  // Diagnostics
+  $('btnHealthRun').onclick = async () => {
+    $('healthSummary').textContent = '正在执行本地体检…';
+    state.healthReport = await invoke('run_health_cmd');
+    renderHealth();
+  };
+  $('healthOnlyIssues').onchange = renderHealth;
+  $('btnHealthCleanLocks').onclick = async () => { try { toast(await invoke('clean_orphan_locks_cmd')); } catch (e) { toast(String(e), true); } };
+  $('btnHealthRepairPatch').onclick = async () => { try { toast(await invoke('repair_patch_cmd', { scope: 'all' })); } catch (e) { toast(String(e), true); } };
+  $('btnHealthExport').onclick = async () => {
+    if (!state.healthReport) return;
+    const text = state.healthReport.findings.map((f) => `[${f.level}] ${f.area} / ${f.title}\n${f.detail}`).join('\n\n');
+    try { const p = await invoke('export_text_file', { defaultName: 'dshpp-health.txt', content: `${state.healthReport.summary}\n\n${text}` }); toast(`已导出：${p}`); } catch (e) { toast(String(e), true); }
+  };
+  $('btnLogRefresh').onclick = refreshDiagnosticsLog;
+  $('btnLogCopy').onclick = () => copyText($('diagLogBox').textContent);
+  $('btnLogStateDir').onclick = () => invoke('open_target', { target: 'state-dir' });
+
+  // Sessions
+  $('btnSessRefresh').onclick = refreshSessions;
+  $('sessSearch').oninput = renderSessions;
+  $('sessWorkspace').onchange = renderSessions;
+  $('btnSessCopy').onclick = () => state.activeSession && copyText(state.activeSession.id);
+  $('btnSessOpen').onclick = () => state.activeSession && invoke('open_target', { target: state.activeSession.directory });
+}
+
+async function init() {
+  state.cfg = await invoke('get_config');
+  applyThemeAndGlass(state.cfg);
+  bindEvents();
+  await refreshOverview();
+  setInterval(() => {
+    if ($('page-overview').classList.contains('active')) refreshOverview();
+  }, 6000);
+}
+
+init();

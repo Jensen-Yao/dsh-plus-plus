@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dsh++ · Harness 控制台</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell" id="appShell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-row">
+          <svg class="brand-mark" id="brandMark" viewBox="0 0 24 18" aria-label="DeepSeek Harness 官方徽标">
+            <defs>
+              <linearGradient id="rainbowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#ED5B84" />
+                <stop offset="20%" stop-color="#F5AE4E" />
+                <stop offset="40%" stop-color="#50BF86" />
+                <stop offset="60%" stop-color="#30B6D2" />
+                <stop offset="80%" stop-color="#5487F5" />
+                <stop offset="100%" stop-color="#AB76DC" />
+              </linearGradient>
+            </defs>
+            <path fill="url(#rainbowGrad)" d="M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z" />
+          </svg>
+          <span class="brand-name">dsh++</span>
+        </div>
+        <div class="brand-sub">HARNESS 控制台 · RUST</div>
+      </div>
+
+      <nav class="nav" id="navList">
+        <button class="nav-item active" data-page="overview"><span class="nav-ico">⌂</span><span>服务总览</span></button>
+        <button class="nav-item" data-page="desktop"><span class="nav-ico">🖥</span><span>桌面版</span></button>
+        <button class="nav-item" data-page="plugins"><span class="nav-ico">⬡</span><span>插件管理</span></button>
+        <button class="nav-item" data-page="compat"><span class="nav-ico">✓</span><span>兼容豁免</span></button>
+        <button class="nav-item" data-page="patches"><span class="nav-ico">⇄</span><span>补丁与 MCP</span></button>
+        <button class="nav-item" data-page="updates"><span class="nav-ico">↻</span><span>版本与备份</span></button>
+        <button class="nav-item" data-page="remote"><span class="nav-ico">◎</span><span>远程连接</span></button>
+        <button class="nav-item" data-page="settings"><span class="nav-ico">⚙</span><span>启动设置</span></button>
+        <button class="nav-item" data-page="storage"><span class="nav-ico">▤</span><span>数据与路径</span></button>
+        <button class="nav-item" data-page="diagnostics"><span class="nav-ico">✚</span><span>诊断与日志</span></button>
+        <button class="nav-item" data-page="sessions"><span class="nav-ico">◷</span><span>会话记录</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-line">
+          <span class="dot" id="sidebarDot"></span>
+          <span id="sidebarStatus">检查中…</span>
+        </div>
+        <div class="muted small" id="versionText">v4.0.0</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="breadcrumb" id="breadcrumb">工作空间 / 服务总览</div>
+        <div class="toolbar">
+          <button class="icon-btn" id="btnOpenDshTop" title="打开 DSH">↗</button>
+          <button class="icon-btn" id="btnThemeToggle" title="切换深浅色">◐</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- 服务总览 -->
+        <section class="page active" id="page-overview">
+          <h1 class="page-title">服务总览</h1>
+          <p class="page-sub">DeepSeek Harness · Web 与官方桌面版统一控制台</p>
+
+          <div id="overviewAlerts"></div>
+
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label">Web 服务</div>
+              <div class="metric-value row"><span class="dot lg" id="ovDot"></span><span id="ovSvcState">—</span></div>
+              <div class="metric-foot" id="ovSvcFoot">端口 —</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">DSH 内核</div>
+              <div class="metric-value" id="ovKernel">—</div>
+              <div class="metric-foot" id="ovProfiles">—</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">官方桌面版</div>
+              <div class="metric-value" id="ovDesktop">—</div>
+              <div class="metric-foot" id="ovDeskFoot">—</div>
+            </div>
+          </div>
+
+          <div class="action-row">
+            <button class="btn primary" id="btnSvcStart">启动服务</button>
+            <button class="btn secondary" id="btnSvcRestart">重启</button>
+            <button class="btn ghost" id="btnSvcStop">停止</button>
+            <button class="btn ghost" id="btnSvcForceStop" style="display:none">代为停止外部 DSH</button>
+            <button class="btn ghost" id="btnSvcOpen">打开 DSH</button>
+          </div>
+
+          <div class="card compact">
+            <div class="kv-row"><span class="muted">本机入口</span><span class="mono link" id="ovLocalUrl">—</span></div>
+            <div class="kv-row"><span class="muted">远程入口</span><span class="mono link" id="ovRemoteUrl">—</span></div>
+            <div class="kv-row"><span class="muted">绑定地址</span><span class="mono" id="ovBind">—</span></div>
+          </div>
+
+          <div class="tabs-bar">
+            <button class="tab-btn active" data-tab="ov-log">最近输出</button>
+            <button class="tab-btn" data-tab="ov-sessions">最近会话</button>
+          </div>
+          <div class="tab-panel active" id="tab-ov-log">
+            <pre class="log-box" id="ovLogBox">暂无输出</pre>
+          </div>
+          <div class="tab-panel" id="tab-ov-sessions">
+            <div class="list" id="ovRecentSessions"></div>
+          </div>
+        </section>
+
+        <!-- 官方桌面版 -->
+        <section class="page" id="page-desktop">
+          <h1 class="page-title">官方桌面版</h1>
+          <p class="page-sub">独立 Electron 壳 · 与 Web 共享会话、凭据、技能与全局补丁</p>
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-label">状态</div>
+              <div class="metric-value" id="deskState">—</div>
+              <div class="metric-foot" id="deskProcs">0 进程</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">Runtime 版本</div>
+              <div class="metric-value" id="deskVersion">—</div>
+              <div class="metric-foot" id="deskLedger">看板锁：—</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">官方更新</div>
+              <div class="metric-value" id="deskUpdateState">未检查</div>
+              <div class="metric-foot" id="deskUpdateFoot">—</div>
+            </div>
+          </div>
+          <div class="action-row">
+            <button class="btn primary" id="btnDeskStart">启动桌面版</button>
+            <button class="btn secondary" id="btnDeskStop">停止</button>
+            <button class="btn ghost" id="btnDeskRestart">重启</button>
+            <button class="btn secondary" id="btnDeskSync">从 Web 同步配置</button>
+            <button class="btn ghost" id="btnDeskCheckUpd">检查官方更新</button>
+            <button class="btn primary" id="btnDeskInstallUpd" disabled>安装官方更新</button>
+          </div>
+          <div class="toolbar-inline">
+            <h2 class="section-title">两端插件版本对照</h2>
+            <label class="checkbox"><input type="checkbox" id="cmpOnlyDiff" /><span>只看差异</span></label>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>插件</th><th>Web</th><th>桌面版</th><th>状态</th></tr></thead>
+              <tbody id="cmpBody"></tbody>
+            </table>
+          </div>
+          <div class="action-row mt">
+            <button class="btn ghost" id="btnDeskOpenDir">打开安装目录</button>
+            <button class="btn ghost" id="btnDeskOpenProfile">打开 desktop profile</button>
+            <button class="btn ghost" id="btnDeskOpenLogs">打开桌面日志</button>
+            <button class="btn ghost" id="btnDeskOpenCrash">查看崩溃日志</button>
+          </div>
+        </section>
+
+        <!-- 插件管理 -->
+        <section class="page" id="page-plugins">
+          <div class="header-row">
+            <div>
+              <h1 class="page-title">插件管理</h1>
+              <p class="page-sub" id="pluginStatText">加载中…</p>
+            </div>
+            <div class="action-row tight">
+              <button class="btn secondary" id="btnPlugCheck">检查远端版本</button>
+              <button class="btn ghost" id="btnPlugRefresh">刷新</button>
+            </div>
+          </div>
+
+          <div class="filter-row">
+            <input type="text" id="plugSearch" class="input grow" placeholder="搜索插件名、来源或版本…" />
+            <select id="plugProfile" class="input w130"></select>
+            <select id="plugFilter" class="input w140">
+              <option value="all">全部状态</option>
+              <option value="updatable">可维护</option>
+              <option value="has-update">有新版</option>
+              <option value="pinned">固定版本</option>
+              <option value="local">本地链接</option>
+              <option value="core">官方依赖</option>
+              <option value="issue">异常 / 来源</option>
+              <option value="exempt">已豁免</option>
+              <option value="indirect">聚合子包</option>
+            </select>
+          </div>
+
+          <div class="table-wrap tall">
+            <table>
+              <thead>
+                <tr>
+                  <th class="w36"><input type="checkbox" id="plugSelectAll" title="全选可更新项" /></th>
+                  <th>插件 / 来源</th>
+                  <th class="w110">已安装</th>
+                  <th class="w110">远端最新</th>
+                  <th>状态 / 声明</th>
+                </tr>
+              </thead>
+              <tbody id="plugBody"></tbody>
+            </table>
+          </div>
+
+          <div class="footer-bar">
+            <div class="detail-line" id="plugDetail">选择插件查看声明与操作（默认升级写浮动 ^ 声明，不再钉死版本）</div>
+            <div class="action-row tight">
+              <button class="btn primary" id="btnPlugUpdateSel">更新所选</button>
+              <button class="btn secondary" id="btnPlugLatest" disabled>升级到最新</button>
+              <button class="btn ghost" id="btnPlugSpec" disabled>指定版本…</button>
+              <button class="btn ghost" id="btnPlugExempt" disabled>豁免此版</button>
+              <button class="btn danger-ghost" id="btnPlugUninstall" disabled>卸载</button>
+              <button class="btn ghost" id="btnPlugExport">导出 JSON</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 兼容豁免 -->
+        <section class="page" id="page-compat">
+          <div class="header-row">
+            <div>
+              <h1 class="page-title">兼容豁免（compatibility.json）</h1>
+              <p class="page-sub">内核升级 RC 后，一键把已豁免插件续期到当前内核，不必再手工敲命令行</p>
+            </div>
+            <div class="action-row tight">
+              <button class="btn primary" id="btnCompatRenewWeb">Web 一键续期</button>
+              <button class="btn secondary" id="btnCompatRenewDesk">桌面一键续期</button>
+              <button class="btn ghost" id="btnCompatRefresh">刷新</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Profile</th><th>插件@版本</th><th>已豁免内核</th><th>当前覆盖</th><th class="w100">操作</th></tr></thead>
+              <tbody id="compatBody"></tbody>
+            </table>
+          </div>
+          <div class="card mt">
+            <h2 class="section-title">手动添加豁免</h2>
+            <div class="filter-row mt-sm">
+              <select id="compatAddProfile" class="input w120"><option value="web">web</option><option value="desktop">desktop</option></select>
+              <input id="compatAddPkg" class="input grow" placeholder="例如：dsh-builtin-browser@1.3.1" />
+              <input id="compatAddKernel" class="input w160" placeholder="例如：0.4.0-rc.2" />
+              <button class="btn primary" id="btnCompatAdd">添加豁免</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 补丁与 MCP -->
+        <section class="page" id="page-patches">
+          <div class="header-row">
+            <div>
+              <h1 class="page-title">补丁与 MCP</h1>
+              <p class="page-sub">结构化 YAML 读写（绝不写出尾部 ...），可视化开关条目与 MCP 风险防护</p>
+            </div>
+            <div class="action-row tight">
+              <button class="btn secondary" id="btnPatchRepairAll">一键修复全部 Overlay</button>
+              <button class="btn secondary" id="btnMcpProbeAll">探测全部 MCP Schema</button>
+              <button class="btn ghost" id="btnPatchRefresh">刷新</button>
+            </div>
+          </div>
+
+          <div class="metrics-grid" id="patchStatusCards"></div>
+
+          <h2 class="section-title mt">MCP Server（全局 cordis.patch.yml）</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Server</th><th>ID</th><th>命令</th><th>状态 / 风险</th><th class="w200">操作</th></tr></thead>
+              <tbody id="mcpBody"></tbody>
+            </table>
+          </div>
+
+          <div class="toolbar-inline mt">
+            <h2 class="section-title">Overlay 条目开关</h2>
+            <select id="patchScopeFilter" class="input w130">
+              <option value="all">全部作用域</option>
+              <option value="global">全局</option>
+              <option value="web">web</option>
+              <option value="desktop">desktop</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th class="w80">作用域</th><th>ID</th><th>摘要</th><th class="w180">开关 / 操作</th></tr></thead>
+              <tbody id="patchBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 版本与备份 -->
+        <section class="page" id="page-updates">
+          <h1 class="page-title">版本与备份</h1>
+          <div class="card">
+            <h2 class="section-title">DSH 内核</h2>
+            <p class="muted mt-xs" id="updKernelLocal">当前版本：—</p>
+            <p class="muted mt-xs" id="updKernelRemote">远端通道尚未检查</p>
+            <div class="action-row mt-sm">
+              <button class="btn ghost" id="btnUpdCheckKernel">检查通道</button>
+              <button class="btn primary" id="btnUpdStable" disabled>更新正式版</button>
+              <button class="btn secondary" id="btnUpdNext" disabled>更新 RC 版</button>
+              <button class="btn secondary" id="btnUpdAlpha" disabled>更新预览版</button>
+              <button class="btn ghost" id="btnUpdSyncComp">同步官方依赖</button>
+            </div>
+          </div>
+
+          <div class="card mt">
+            <div class="toolbar-inline">
+              <h2 class="section-title">恢复点</h2>
+              <button class="btn ghost" id="btnBackupCreate">创建备份</button>
+            </div>
+            <div class="filter-row mt-sm">
+              <select id="backupSelect" class="input grow"></select>
+              <button class="btn secondary" id="btnBackupRestore">恢复所选</button>
+            </div>
+          </div>
+
+          <div class="card mt">
+            <div class="toolbar-inline">
+              <h2 class="section-title">维护记录</h2>
+              <div class="action-row tight">
+                <button class="btn secondary" id="btnHistRecover" disabled>恢复中断任务</button>
+                <button class="btn ghost" id="btnHistDismiss" disabled>标记已失效解锁</button>
+              </div>
+            </div>
+            <div class="table-wrap mt-sm" style="max-height:240px">
+              <table>
+                <thead><tr><th>时间</th><th>任务</th><th>状态</th><th>阶段</th></tr></thead>
+                <tbody id="histBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 远程连接 -->
+        <section class="page" id="page-remote">
+          <h1 class="page-title">远程连接</h1>
+          <div class="card hero-card">
+            <div class="muted small">手机 / 外部访问地址（点击复制）</div>
+            <div class="hero-url" id="remHeroUrl">—</div>
+            <div class="action-row mt-sm">
+              <button class="btn primary" id="btnRemCopy">复制地址</button>
+              <button class="btn ghost" id="btnRemFw">放行防火墙端口</button>
+            </div>
+          </div>
+          <div class="card mt">
+            <h2 class="section-title">连接方式</h2>
+            <div class="radio-row mt-sm">
+              <label class="radio"><input type="radio" name="accessMode" value="ip" /><span>局域网 IP</span></label>
+              <label class="radio"><input type="radio" name="accessMode" value="tailscale" /><span>Tailscale</span></label>
+              <label class="radio"><input type="radio" name="accessMode" value="domain" /><span>自定义域名</span></label>
+            </div>
+            <input type="text" id="remDisplayHost" class="input mt-sm" style="max-width:420px" placeholder="自定义域名（如 dsh.example.com）" />
+            <p class="muted small mt-xs">切换后需重启 Web 服务生效。</p>
+          </div>
+          <div class="card mt">
+            <div class="toolbar-inline">
+              <div>
+                <h2 class="section-title" id="tsTitle">Tailscale</h2>
+                <p class="muted small mt-xs" id="tsDetail">—</p>
+              </div>
+              <button class="btn secondary" id="btnTsAction">—</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 启动设置 -->
+        <section class="page" id="page-settings">
+          <h1 class="page-title">启动设置</h1>
+          <div class="card">
+            <h2 class="section-title">外观</h2>
+            <label class="switch-row"><span>液体玻璃材质（Windows 11 亚克力）</span><input type="checkbox" id="cfgGlass" /></label>
+            <label class="switch-row"><span>官方徽标彩虹流动动画</span><input type="checkbox" id="cfgAnimate" /></label>
+          </div>
+          <div class="card mt">
+            <h2 class="section-title">服务与网络</h2>
+            <label class="switch-row"><span>仅本机访问（关闭局域网/远程转发）</span><input type="checkbox" id="cfgLocalOnly" /></label>
+            <div class="form-row"><label>绑定地址</label><select id="cfgBindHost" class="input"></select></div>
+            <div class="form-row"><label>监听端口</label><input type="number" id="cfgPort" class="input w120" min="1024" max="65535" /></div>
+          </div>
+          <div class="card mt">
+            <h2 class="section-title">更新与超时</h2>
+            <label class="switch-row"><span>更新完成后自动恢复原先运行的服务</span><input type="checkbox" id="cfgRestartAfter" /></label>
+            <label class="switch-row"><span>远程访问需要配对</span><input type="checkbox" id="cfgRequirePairing" /></label>
+            <label class="switch-row"><span>自动创建临时公网隧道（易弹 cloudflared 终端）</span><input type="checkbox" id="cfgAutoTunnel" /></label>
+            <label class="switch-row"><span>旧版浏览器兼容补丁</span><input type="checkbox" id="cfgCompatPatch" /></label>
+            <div class="form-row"><label>启动超时（秒）</label><input type="number" id="cfgStartTimeout" class="input w120" min="10" max="300" /></div>
+            <div class="form-row"><label>安装命令超时（分钟）</label><input type="number" id="cfgUpdateTimeout" class="input w120" min="1" max="60" /></div>
+          </div>
+          <div class="action-row mt">
+            <button class="btn primary" id="btnCfgSave">保存设置</button>
+          </div>
+        </section>
+
+        <!-- 数据与路径 -->
+        <section class="page" id="page-storage">
+          <h1 class="page-title">数据与路径</h1>
+          <p class="page-sub">修改安装目录或主目录前请先停止服务；已彻底移除废弃的 Freebuff 路径项</p>
+          <div class="list" id="storageList"></div>
+        </section>
+
+        <!-- 诊断与日志 -->
+        <section class="page" id="page-diagnostics">
+          <div class="header-row">
+            <div>
+              <h1 class="page-title">诊断与日志</h1>
+              <p class="page-sub" id="healthSummary">尚未检查</p>
+            </div>
+            <div class="action-row tight">
+              <button class="btn primary" id="btnHealthRun">重新检查</button>
+              <button class="btn secondary" id="btnHealthCleanLocks">清理孤儿锁</button>
+              <button class="btn secondary" id="btnHealthRepairPatch">修复 Overlay</button>
+              <button class="btn ghost" id="btnHealthExport" disabled>导出报告</button>
+            </div>
+          </div>
+          <label class="checkbox mb"><input type="checkbox" id="healthOnlyIssues" /><span>只看需处理项</span></label>
+          <div class="list" id="healthList"></div>
+          <div class="toolbar-inline mt">
+            <h2 class="section-title">Web 运行日志（自动脱敏）</h2>
+            <div class="action-row tight">
+              <button class="btn ghost" id="btnLogRefresh">刷新日志</button>
+              <button class="btn ghost" id="btnLogCopy">复制日志</button>
+              <button class="btn ghost" id="btnLogStateDir">打开状态目录</button>
+            </div>
+          </div>
+          <pre class="log-box tall-log" id="diagLogBox">暂无日志</pre>
+        </section>
+
+        <!-- 会话记录 -->
+        <section class="page" id="page-sessions">
+          <div class="header-row">
+            <div>
+              <h1 class="page-title">会话记录</h1>
+              <p class="page-sub" id="sessSummary">只读列出官方会话目录与标题缓存，不修改任何官方数据</p>
+            </div>
+            <button class="btn ghost" id="btnSessRefresh">刷新</button>
+          </div>
+          <div class="filter-row">
+            <input type="text" id="sessSearch" class="input grow" placeholder="搜索标题、工作目录或会话 ID…" />
+            <select id="sessWorkspace" class="input w200"><option value="">全部工作目录</option></select>
+          </div>
+          <div class="table-wrap tall">
+            <table>
+              <thead><tr><th>会话 / 工作目录</th><th class="w120">最近活动</th><th class="w70">轮数</th><th class="w90">状态</th></tr></thead>
+              <tbody id="sessBody"></tbody>
+            </table>
+          </div>
+          <div class="footer-bar">
+            <div class="detail-line" id="sessDetail">选择会话查看记录路径</div>
+            <div class="action-row tight">
+              <button class="btn secondary" id="btnSessCopy" disabled>复制 ID</button>
+              <button class="btn ghost" id="btnSessOpen" disabled>打开目录</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 通用 toast 与弹窗 -->
+  <div class="toast" id="toast"></div>
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="modal">
+      <h3 id="modalTitle">提示</h3>
+      <p id="modalMessage" class="modal-msg"></p>
+      <input type="text" id="modalInput" class="input" style="display:none;margin-top:12px" />
+      <div class="action-row end mt">
+        <button class="btn ghost" id="modalCancel">取消</button>
+        <button class="btn primary" id="modalConfirm">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
