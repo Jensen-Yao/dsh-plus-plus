@@ -120,7 +120,11 @@ pub async fn get_overview() -> AppOverview {
             Err(e) => (String::new(), e),
         };
         let profiles = plugins::list_profiles(&cfg);
-        let total_plugins: usize = profiles.iter().map(|p| p.plugins.len()).sum();
+        let active_plugins: usize = profiles
+            .iter()
+            .flat_map(|p| &p.plugins)
+            .filter(|p| !p.is_indirect && (!p.is_builtin_bundle || p.enabled_in_bundles))
+            .count();
         let pending_recoveries = maintenance::list_history(&cfg)
             .iter()
             .filter(|r| r.needs_recovery)
@@ -132,7 +136,7 @@ pub async fn get_overview() -> AppOverview {
             desktop: desktop::status(&cfg),
             kernel_version,
             kernel_error,
-            profile_summary: format!("{} 个 profile · {} 个插件", profiles.len(), total_plugins),
+            profile_summary: format!("{} 个 profile · {} 项直装/已启用插件", profiles.len(), active_plugins),
             available_ips: process_win::available_ipv4_addresses(),
             orphan_locks: lockfiles::detect_orphan_locks(&cfg.home_base()),
             pending_recoveries,
@@ -206,18 +210,21 @@ pub async fn get_profile_comparison() -> Vec<ProfileComparisonRow> {
 pub async fn check_plugins_remote(
     app: AppHandle,
     profile_name: String,
+    include_indirect: Option<bool>,
 ) -> Result<CheckPluginsResponse, String> {
     let cfg = AppConfig::load();
+    let want_indirect = include_indirect.unwrap_or(false);
     let mut target_plugins: Vec<PluginItem> = plugins::list_profiles(&cfg)
         .into_iter()
         .filter(|p| profile_name == "all" || p.name == profile_name)
         .flat_map(|p| p.plugins)
+        .filter(|p| !p.is_builtin_bundle && !p.is_core && (want_indirect || !p.is_indirect))
         .collect();
     if target_plugins.is_empty() {
         return Err("没有找到可检查的插件。".to_string());
     }
     let total = target_plugins.len();
-    emit_plugin_progress(&app, "check", 0, total, &format!("开始检查 {total} 个插件…"));
+    emit_plugin_progress(&app, "check", 0, total, &format!("极速检查 {total} 个直装插件…"));
     let app_cb = app.clone();
     let summary = plugins::check_plugins_with_progress(
         &cfg,
@@ -231,6 +238,107 @@ pub async fn check_plugins_remote(
         plugins: target_plugins,
         summary,
     })
+}
+
+#[tauri::command]
+pub async fn check_single_plugin_cmd(
+    profile_name: String,
+    package_name: String,
+) -> Result<PluginItem, String> {
+    let cfg = AppConfig::load();
+    let mut plugin = plugins::list_profiles(&cfg)
+        .into_iter()
+        .find(|p| p.name == profile_name)
+        .and_then(|pr| {
+            pr.plugins
+                .into_iter()
+                .find(|p| p.name == package_name && !p.is_indirect)
+        })
+        .ok_or_else(|| format!("未在 {profile_name} 中找到插件：{package_name}"))?;
+    plugins::check_one_plugin(&cfg, &mut plugin).await;
+    Ok(plugin)
+}
+
+#[tauri::command]
+pub async fn update_single_plugin_cmd(
+    app: AppHandle,
+    profile_name: String,
+    package_name: String,
+    explicit_spec: Option<String>,
+) -> Result<String, String> {
+    let cfg = AppConfig::load();
+    let mut plugin = plugins::list_profiles(&cfg)
+        .into_iter()
+        .find(|p| p.name == profile_name)
+        .and_then(|pr| {
+            pr.plugins
+                .into_iter()
+                .find(|p| p.name == package_name && !p.is_indirect && !p.is_builtin_bundle)
+        })
+        .ok_or_else(|| format!("未在 {profile_name} 中找到可更新插件：{package_name}"))?;
+
+    let app_cb = app.clone();
+    if let Some(ref spec) = explicit_spec {
+        let msg = maintenance::update_plugins_smart(
+            &cfg,
+            &[plugin],
+            Some(spec.as_str()),
+            Some(false),
+            Some(&move |done, tot, m| {
+                emit_plugin_progress(&app_cb, "update", done, tot, m);
+            }),
+        )
+        .await?;
+        if let Some(mut refreshed) = plugins::list_profiles(&cfg)
+            .into_iter()
+            .find(|p| p.name == profile_name)
+            .and_then(|pr| pr.plugins.into_iter().find(|p| p.name == package_name && !p.is_indirect))
+        {
+            plugins::check_one_plugin(&cfg, &mut refreshed).await;
+        }
+        return Ok(msg);
+    }
+
+    emit_plugin_progress(&app, "update", 0, 1, &format!("正在检查 {package_name} 远端最新版本…"));
+    plugins::check_one_plugin(&cfg, &mut plugin).await;
+    if !plugin.check_error.is_empty() {
+        return Err(plugin.check_error);
+    }
+    if !plugin.has_update && plugin.source_issue.is_empty() {
+        return Ok(format!(
+            "{} 当前 {} 已是最新版本，无需停止服务或重新安装。",
+            plugin.name, plugin.installed
+        ));
+    }
+
+    let msg = maintenance::update_plugins_smart(
+        &cfg,
+        &[plugin],
+        None,
+        None,
+        Some(&move |done, tot, m| {
+            emit_plugin_progress(&app_cb, "update", done, tot, m);
+        }),
+    )
+    .await?;
+
+    if let Some(mut refreshed) = plugins::list_profiles(&cfg)
+        .into_iter()
+        .find(|p| p.name == profile_name)
+        .and_then(|pr| pr.plugins.into_iter().find(|p| p.name == package_name && !p.is_indirect))
+    {
+        plugins::check_one_plugin(&cfg, &mut refreshed).await;
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+pub fn toggle_plugin_bundle_cmd(
+    profile_name: String,
+    package_name: String,
+    enabled: bool,
+) -> Result<String, String> {
+    plugins::toggle_plugin_bundle(&AppConfig::load(), &profile_name, &package_name, enabled)
 }
 
 #[tauri::command]

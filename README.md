@@ -8,8 +8,8 @@
 
 不用记命令行——启动、更新、排查，都在一个窗口里。
 
-[![Release](https://img.shields.io/badge/release-v3.7.1-D97757?style=flat-square&labelColor=3D3929)](https://github.com/Jensen-Yao/dsh-plus-plus/releases)
-[![.NET](https://img.shields.io/badge/.NET-8.0_WPF-788C5D?style=flat-square&labelColor=3D3929)](https://dotnet.microsoft.com/download/dotnet/8.0)
+[![Release](https://img.shields.io/badge/release-v4.2.0-D97757?style=flat-square&labelColor=3D3929)](https://github.com/Jensen-Yao/dsh-plus-plus/releases)
+[![Stack](https://img.shields.io/badge/stack-Rust_%2B_Tauri_v2-788C5D?style=flat-square&labelColor=3D3929)](https://v2.tauri.app/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-8F8B7E?style=flat-square&labelColor=3D3929)]()
 [![License](https://img.shields.io/badge/license-MIT-6E6A5E?style=flat-square&labelColor=3D3929)](LICENSE)
 
@@ -40,11 +40,11 @@ DSH 本体是一套命令行工具：启动要敲参数、插件升级要看 npm
 
 ## 三步开始
 
-1. **解压** [win-x64.zip](https://github.com/Jensen-Yao/dsh-plus-plus/releases/latest)，保留 EXE、`compat-polyfill.js` 和 `scripts` 目录，放进一个固定位置；
+1. **解压** [win-x64.zip](https://github.com/Jensen-Yao/dsh-plus-plus/releases/latest) 中的单文件 `dsh-plus-plus.exe`（运行脚本已全部内嵌），放进一个固定位置；
 2. **启动**：在「数据与路径」确认 DSH 安装目录后，从「服务总览」启动，等待"运行中"；
 3. **打开 DSH**：点「打开 DSH」进入 localhost。想用手机？「远程连接」页选局域网 / Tailscale / 域名。
 
-> 需要 Windows 10/11、[.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)、Node.js 和已安装的 DSH。
+> 需要 Windows 10/11（自带 Edge WebView2，零 .NET Runtime 依赖）、Node.js 和已安装的 DSH。
 
 ## 常见问题
 

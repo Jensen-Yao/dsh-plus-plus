@@ -583,12 +583,13 @@ async fn resolve_plan(
     let version = plugins::query_npm_version(&plugin.name, intent, &profile_dir).await?;
     let (pkg_name, _) = semver_dsh::npm_reference(&plugin.name, intent)?;
     let reqs = plugins::query_kernel_requirements(&pkg_name, &version, &profile_dir).await;
-    let kernel = plugins::local_dsh_version(cfg).unwrap_or_default();
-    if plugins::evaluate_kernel_requirement_with_exempt(&kernel, &reqs, &profile_dir, &pkg_name, &version)
-        == Some(false)
+    let kernel = plugins::profile_kernel_version(cfg, &plugin.profile);
+    if !kernel.is_empty()
+        && plugins::evaluate_kernel_requirement_with_exempt(&kernel, &reqs, &profile_dir, &pkg_name, &version)
+            == Some(false)
     {
         return Err(format!(
-            "{} {version} 要求 DSH 内核 {}，当前内核 {kernel}；DSH 启动时会跳过它，所以未安装。请先升级内核，或到「插件与豁免」添加豁免。",
+            "{} {version} 要求 DSH 内核 {}，当前内核 {kernel}；DSH 启动时会跳过它，所以未安装。请先升级内核，或到「兼容豁免」添加豁免。",
             plugin.name,
             plugins::describe_kernel_requirements(&reqs)
         ));
@@ -648,7 +649,7 @@ pub async fn update_plugins_smart(
     let mut skipped_notes = Vec::new();
 
     for (idx, p) in targets.iter().enumerate() {
-        if p.is_indirect || p.is_core {
+        if p.is_indirect || p.is_core || p.is_builtin_bundle {
             if is_batch {
                 skipped_notes.push(format!("{}（由入口或内核维护，已跳过）", p.name));
                 continue;
@@ -750,6 +751,7 @@ pub async fn update_plugins_smart(
                 }
             }
             lockfiles::restore_tracking_spec(&pdir, &pl.plugin.name, &pl.intent_spec)?;
+            plugins::invalidate_check_cache_entry(&pl.plugin.profile, &pl.plugin.name);
             if let Some(cb) = on_progress {
                 cb(idx + 1, total_act, &format!("已更新 {}：{before} → {after}", pl.plugin.name));
             }
@@ -825,6 +827,12 @@ pub async fn install_plugin(
                 }
             }
             if !used_cli {
+                let before_deps: HashSet<String> = fs::read_to_string(profile_dir.join("package.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|v| v.get("dependencies").and_then(|d| d.as_object()).cloned())
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
                 let args = vec![
                     "add".to_string(),
                     trimmed.to_string(),
@@ -842,6 +850,34 @@ pub async fn install_plugin(
                     } else {
                         format!("{cli_err}\n{pnpm_err}")
                     });
+                }
+                // pnpm add 不会自动把新装的 DSH 插件写进 dsh.profile.bundles，在此自动补齐登记
+                let manifest_path = profile_dir.join("package.json");
+                if let Ok(raw) = fs::read_to_string(&manifest_path) {
+                    if let Ok(mut manifest) = serde_json::from_str::<Value>(&raw) {
+                        let added_deps: Vec<String> = manifest
+                            .get("dependencies")
+                            .and_then(|d| d.as_object())
+                            .map(|m| {
+                                m.keys()
+                                    .filter(|k| !before_deps.contains(*k))
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut changed = false;
+                        for dep in added_deps {
+                            if plugins::package_is_dsh_bundle(&profile_dir, &dep) {
+                                if plugins::ensure_bundle_in_manifest(&mut manifest, &dep, true) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if changed {
+                            let out = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+                            atomic_write(&manifest_path, &format!("{out}\n"))?;
+                        }
+                    }
                 }
             }
             if let Some(cb) = on_progress {
@@ -1004,7 +1040,11 @@ async fn sync_companions_inner(cfg: &AppConfig) -> Result<String, String> {
         return Ok("未找到 web profile。".to_string());
     };
     let mut targets = Vec::new();
-    for p in web.plugins.iter().filter(|p| !p.is_local && p.name.starts_with("@deepseek-ai/dsh-")) {
+    for p in web
+        .plugins
+        .iter()
+        .filter(|p| !p.is_local && !p.is_builtin_bundle && p.name.starts_with("@deepseek-ai/dsh-"))
+    {
         let provided = plugins::installed_version(Path::new(&cfg.dsh_app_dir), &p.name);
         if !provided.is_empty() && provided != p.installed {
             targets.push(format!("{}@{provided}", p.name));
@@ -1140,15 +1180,6 @@ pub fn build_desktop_sync_plan(
                 .collect()
         })
         .unwrap_or_default();
-    let mut new_bundles = vec![
-        "@deepseek-ai/dsh-base".to_string(),
-        "@deepseek-ai/dsh-web-app".to_string(),
-    ];
-    for b in web_bundles {
-        if !new_bundles.contains(&b) {
-            new_bundles.push(b);
-        }
-    }
     let old_bundles: Vec<String> = desktop
         .get("dsh")
         .and_then(|d| d.get("profile"))
@@ -1160,9 +1191,74 @@ pub fn build_desktop_sync_plan(
                 .collect()
         })
         .unwrap_or_default();
+
+    // Web 端启用的第三方社区插件（仅同步已在 new_deps 中的社区包，绝不覆盖桌面端自己的 @deepseek-ai/* 官方插件开关）
+    let web_community_bundles: Vec<String> = web_bundles
+        .iter()
+        .filter(|b| !b.starts_with("@deepseek-ai/") && new_deps.contains_key(*b))
+        .cloned()
+        .collect();
+
+    const DESKTOP_REQUIRED_BASE: &[&str] = &[
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-desktop-host",
+    ];
+
+    let had_desktop_official_selection = old_bundles
+        .iter()
+        .any(|b| b.starts_with("@deepseek-ai/") && !DESKTOP_REQUIRED_BASE.contains(&b.as_str()));
+
+    let mut new_bundles: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, item: String| {
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    };
+
+    // 若桌面端缺少基础宿主 bundle，先在头部补齐；若原本已在 old_bundles 中则保持原有相对顺序避免无意义重启
+    for req in DESKTOP_REQUIRED_BASE {
+        if !old_bundles.iter().any(|b| b == req) {
+            push_unique(&mut new_bundles, (*req).to_string());
+        }
+    }
+
+    for b in &old_bundles {
+        if b.starts_with("@deepseek-ai/") {
+            // 完整保留桌面端已开启的官方内置/实验插件（如机器翻译、代码审查 Forge、官方 SSH、时间线等）
+            push_unique(&mut new_bundles, b.clone());
+        } else if web_community_bundles.contains(b) {
+            push_unique(&mut new_bundles, b.clone());
+        }
+    }
+
+    // 仅当桌面端是全新空 bundles（尚未建立任何官方可选插件配置）时，承接 web 端可用的官方可选 bundle
+    if !had_desktop_official_selection && old_bundles.is_empty() {
+        for b in &web_bundles {
+            if b.starts_with("@deepseek-ai/") && (!web_deps.contains_key(b) || new_deps.contains_key(b)) {
+                push_unique(&mut new_bundles, b.clone());
+            }
+        }
+    }
+
+    // 追加 web 新增的第三方社区 bundle
+    for b in web_community_bundles {
+        push_unique(&mut new_bundles, b);
+    }
+
     let bundle_changed = old_bundles != new_bundles;
 
     desktop["dependencies"] = Value::Object(new_deps);
+    if desktop.get("dsh").and_then(|d| d.as_object()).is_none() {
+        desktop["dsh"] = serde_json::json!({ "profile": { "bundles": [] } });
+    } else if desktop
+        .get("dsh")
+        .and_then(|d| d.get("profile"))
+        .and_then(|p| p.as_object())
+        .is_none()
+    {
+        desktop["dsh"]["profile"] = serde_json::json!({ "bundles": [] });
+    }
     if let Some(profile) = desktop.get_mut("dsh").and_then(|d| d.get_mut("profile")) {
         profile["bundles"] = Value::Array(new_bundles.into_iter().map(Value::String).collect());
     }
@@ -1245,6 +1341,7 @@ pub async fn sync_desktop_from_web(cfg: &AppConfig) -> Result<String, String> {
     let mut targets: HashMap<String, (String, String, bool, String)> = HashMap::new();
     for p in &web.plugins {
         if p.is_core
+            || p.is_builtin_bundle
             || p.is_local
             || p.is_git
             || p.is_indirect

@@ -176,6 +176,7 @@ html, body {
 .btn.danger-ghost { background: transparent; color: var(--danger); border-color: var(--border); }
 .btn.danger-ghost:hover:not(:disabled) { background: rgba(255, 69, 58, 0.12); }
 .btn.sm { padding: 4px 10px; font-size: 12px; }
+.btn.xs { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; }
 
 .input {
   height: 34px; padding: 0 10px; border-radius: 8px;
@@ -196,6 +197,7 @@ html, body {
 .w160 { width: 160px; }
 .w180 { width: 180px; }
 .w200 { width: 200px; }
+.w280 { width: 280px; }
 
 .kv-row { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; border-bottom: 1px solid var(--border); }
 .kv-row:last-child { border-bottom: 0; }
@@ -335,4 +337,6 @@ tbody tr:last-child td { border-bottom: 0; }
 .ver-new { color: var(--primary); font-weight: 650; }
 tr.row-update { background: rgba(10, 132, 255, 0.06); }
 tr.row-update:hover { background: rgba(10, 132, 255, 0.11); }
-.cell-actions { display: flex; gap: 5px; align-items: center; flex-wrap: nowrap; }
+tr.row-disabled { opacity: 0.72; }
+.cell-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.pkg-id-tag { font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; color: var(--text-mut); font-weight: 400; margin-left: 6px; }

@@ -166,12 +166,7 @@ impl CommandSpec {
         let entry = package_manager_entry(manager)?;
         let mut full_args = vec![entry.to_string_lossy().into_owned()];
         full_args.extend(args);
-        let mut spec = Self::new(node_executable(), full_args, cwd);
-        spec.env
-            .insert("npm_config_fetch_timeout".to_string(), "120000".to_string());
-        spec.env
-            .insert("npm_config_fetch_retries".to_string(), "2".to_string());
-        Ok(spec)
+        Ok(Self::new(node_executable(), full_args, cwd))
     }
 
     pub fn display_line(&self) -> String {

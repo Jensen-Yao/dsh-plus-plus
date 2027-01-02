@@ -339,7 +339,7 @@ fn canonical_yaml(value: &Value) -> String {
 /// - desktop 有本地改动（与 snapshot 不同）→ 保留 desktop 并回流 web
 /// - 双方都改且不同 → 以 desktop 为准并记录说明
 /// - desktop 独有条目 → 追加回流 web
-/// - 无 snapshot → 退化为以 web 为准（首次建立快照）
+/// - 无 snapshot → 合并两端条目（desktop 独有条目如 exec-host-ssh-config 与差异项优先保留桌面端）
 pub fn merge_patch_entries(
     base_text: Option<&str>,
     web_text: &str,
@@ -347,11 +347,8 @@ pub fn merge_patch_entries(
 ) -> Result<(String, Vec<String>), String> {
     let mut notes = Vec::new();
     let web_entries = parse_single_sequence(&strip_orphan_doc_markers(web_text))?;
-    let Some(base_raw) = base_text else {
-        return Ok((render_sequence(&web_entries)?, notes));
-    };
-
-    let base_entries = parse_single_sequence(&strip_orphan_doc_markers(base_raw))
+    let base_entries = base_text
+        .and_then(|raw| parse_single_sequence(&strip_orphan_doc_markers(raw)).ok())
         .unwrap_or_default();
     let desktop_entries = parse_single_sequence(&strip_orphan_doc_markers(desktop_text))
         .unwrap_or_default();

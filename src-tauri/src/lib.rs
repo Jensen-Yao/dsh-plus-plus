@@ -48,6 +48,9 @@ pub fn run_gui() {
             commands::get_profiles,
             commands::get_profile_comparison,
             commands::check_plugins_remote,
+            commands::check_single_plugin_cmd,
+            commands::update_single_plugin_cmd,
+            commands::toggle_plugin_bundle_cmd,
             commands::update_plugins_cmd,
             commands::update_plugins_and_sync_cmd,
             commands::install_plugin_cmd,
@@ -174,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_sync_preserves_official_packages() {
+    fn desktop_sync_preserves_official_packages_and_builtin_bundles() {
         let dir = std::env::temp_dir().join(format!("dshpp-sync-{}", uuid::Uuid::new_v4().simple()));
         let web = dir.join("web");
         let desk = dir.join("desk");
@@ -182,12 +185,12 @@ mod tests {
         fs::create_dir_all(&desk).unwrap();
         fs::write(
             web.join("package.json"),
-            r#"{"dependencies":{"dsh-foo":"^1.2.0","@deepseek-ai/dsh-client-ui-sidechat":"0.4.0-rc.2"},"dsh":{"profile":{"bundles":["dsh-foo"]}}}"#,
+            r#"{"dependencies":{"dsh-foo":"^1.2.0","dsh-new":"^2.0.0","@deepseek-ai/dsh-client-ui-sidechat":"0.4.0-rc.2"},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","dsh-foo","dsh-new"]}}}"#,
         )
         .unwrap();
         fs::write(
             desk.join("package.json"),
-            r#"{"dependencies":{"@deepseek-ai/dsh-client-ui-sidechat":"0.4.0-rc.1","electron":"45.0.0"},"dsh":{"profile":{"bundles":[]}}}"#,
+            r#"{"dependencies":{"dsh-foo":"1.2.0","dsh-removed":"0.1.0","@deepseek-ai/dsh-client-ui-sidechat":"0.4.0-rc.1","electron":"45.0.0"},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-web-app","@deepseek-ai/dsh-desktop-host","dsh-foo","dsh-removed","@deepseek-ai/dsh-experimental-cot-translation-bundle","@deepseek-ai/dsh-experimental-forge-bundle","@deepseek-ai/dsh-client-ui-exec-host"]}}}"#,
         )
         .unwrap();
         fs::write(web.join("cordis.patch.yml"), "- id: web-ui-remote-web-ui\n  disabled: false\n- id: ui-foo\n  disabled: false\n").unwrap();
@@ -200,6 +203,67 @@ mod tests {
             "同步必须保留桌面端自身的 @deepseek-ai/* 声明"
         );
         assert!(deps.contains_key("dsh-foo"));
+        assert!(deps.contains_key("dsh-new"));
+        assert!(!deps.contains_key("dsh-removed"));
+
+        let bundles: Vec<&str> = plan.manifest["dsh"]["profile"]["bundles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for required_official in [
+            "@deepseek-ai/dsh-base",
+            "@deepseek-ai/dsh-web-app",
+            "@deepseek-ai/dsh-desktop-host",
+            "@deepseek-ai/dsh-experimental-cot-translation-bundle",
+            "@deepseek-ai/dsh-experimental-forge-bundle",
+            "@deepseek-ai/dsh-client-ui-exec-host",
+        ] {
+            assert!(
+                bundles.contains(&required_official),
+                "同步严禁抹掉桌面端已启用的官方内置插件 {required_official}，实际 bundles: {bundles:?}"
+            );
+        }
+        assert!(bundles.contains(&"dsh-foo"));
+        assert!(bundles.contains(&"dsh-new"));
+        assert!(!bundles.contains(&"dsh-removed"));
+
+        // 测试无 snapshot 时三方合并也不丢桌面独有 SSH 配置
+        let (merged_no_snap, _) = yaml_patch::merge_patch_entries(
+            None,
+            "- id: ui-foo\n  disabled: false\n",
+            "- id: exec-host-ssh-config\n  config:\n    hosts:\n      - h800root\n",
+        )
+        .unwrap();
+        assert!(
+            merged_no_snap.contains("exec-host-ssh-config"),
+            "无快照首次合并时必须保留桌面端 exec-host-ssh-config"
+        );
+
+        // 测试单独切换 bundle 开关
+        let mut manifest_val = plan.manifest.clone();
+        assert!(plugins::ensure_bundle_in_manifest(
+            &mut manifest_val,
+            "@deepseek-ai/dsh-timeline",
+            true
+        ));
+        assert!(manifest_val["dsh"]["profile"]["bundles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("@deepseek-ai/dsh-timeline")));
+        assert!(plugins::ensure_bundle_in_manifest(
+            &mut manifest_val,
+            "@deepseek-ai/dsh-timeline",
+            false
+        ));
+        assert!(!manifest_val["dsh"]["profile"]["bundles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("@deepseek-ai/dsh-timeline")));
+
         assert!(!plan.patch.contains("web-ui-remote-web-ui"));
         assert!(!plan.patch.trim_end().ends_with("..."));
         let _ = fs::remove_dir_all(&dir);

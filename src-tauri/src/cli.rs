@@ -216,10 +216,12 @@ async fn dispatch(args: &[String]) -> i32 {
         }
         "--check-plugins" => {
             let profile_name = args.get(2).map(|s| s.as_str()).unwrap_or("web");
+            let include_indirect = args.iter().any(|a| a == "--all");
             let mut list: Vec<plugins::PluginItem> = plugins::list_profiles(&cfg)
                 .into_iter()
                 .filter(|p| p.name == profile_name)
                 .flat_map(|p| p.plugins)
+                .filter(|p| !p.is_builtin_bundle && !p.is_core && (include_indirect || !p.is_indirect))
                 .collect();
             let summary = plugins::check_plugins(&cfg, &mut list).await;
             let report = serde_json::json!({
@@ -411,7 +413,7 @@ async fn cli_plugin_latest(
     let mut plugin = profile
         .plugins
         .into_iter()
-        .find(|p| p.name == pkg && !p.is_indirect)
+        .find(|p| p.name == pkg && !p.is_indirect && !p.is_builtin_bundle)
         .ok_or_else(|| format!("插件不存在：{pkg}"))?;
     let mut single = vec![plugin.clone()];
     plugins::check_plugins(cfg, &mut single).await;
@@ -439,7 +441,7 @@ async fn cli_plugin_update(
     let plugin = profile
         .plugins
         .into_iter()
-        .find(|p| p.name == pkg && !p.is_indirect)
+        .find(|p| p.name == pkg && !p.is_indirect && !p.is_builtin_bundle)
         .ok_or_else(|| format!("插件不存在：{pkg}"))?;
     maintenance::update_plugins(cfg, &[plugin], None, false).await
 }

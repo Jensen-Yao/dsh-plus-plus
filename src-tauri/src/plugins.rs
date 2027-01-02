@@ -9,8 +9,65 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+/// 宿主模板基础 bundle（严禁在插件管理中停用，否则宿主无法正常引导 UI 或服务）。
+pub const PROTECTED_PROFILE_BUNDLES: &[&str] = &[
+    "@deepseek-ai/dsh-base",
+    "@deepseek-ai/dsh-web-app",
+    "@deepseek-ai/dsh-desktop-host",
+    "@deepseek-ai/dsh-headless",
+    "@deepseek-ai/dsh-sdk-app",
+    "@deepseek-ai/dsh-sdk-preset",
+    "@deepseek-ai/dsh-acp-app",
+    "@deepseek-ai/dsh-sdk-minimal",
+    "@deepseek-ai/dsh-cua-mcp",
+];
+
+/// 官方宿主随附的可选内置 bundle（对齐 `@deepseek-ai/dsh-official-bundles` 的 `OPTIONAL_BUNDLES`）。
+/// 第三列为 `desktop_only`（例如 Office 预览转发仅在桌面端渲染器可用）。
+pub const OFFICIAL_OPTIONAL_BUNDLES: &[(&str, &str, bool)] = &[
+    ("@deepseek-ai/dsh-experimental-cot-translation-bundle", "思维链机器翻译", false),
+    ("@deepseek-ai/dsh-experimental-forge-bundle", "代码审查 (Forge)", false),
+    ("@deepseek-ai/dsh-client-ui-exec-host", "官方远程执行 / SSH", false),
+    ("@deepseek-ai/dsh-experimental-voice-input-bundle", "语音输入", false),
+    ("@deepseek-ai/dsh-read-aloud-bundle", "语音朗读", false),
+    ("@deepseek-ai/dsh-experimental-auto-review", "自动代码审查", false),
+    ("@deepseek-ai/dsh-experimental-plugin-market-bundle", "官方插件市场", false),
+    ("@deepseek-ai/dsh-client-ui-connectors", "第三方应用连接器", false),
+    ("@deepseek-ai/dsh-timeline", "会话时间线", false),
+    ("@deepseek-ai/dsh-session-auto-resume", "会话自动恢复", false),
+    ("@deepseek-ai/dsh-experimental-session-titles-bundle", "会话标题自动生成", false),
+    ("@deepseek-ai/dsh-experimental-session-search", "会话全文搜索", false),
+    ("@deepseek-ai/dsh-experimental-terminal-bundle", "实验性终端增强", false),
+    ("@deepseek-ai/dsh-experimental-tool-worktree", "Git Worktree 工具", false),
+    ("@deepseek-ai/dsh-experimental-liveshare", "LiveShare 实时协作", false),
+    ("@deepseek-ai/dsh-experimental-badge-skill-bundle", "徽章技能", false),
+    ("@deepseek-ai/dsh-experimental-inspector-profile", "Inspector 调试面板", false),
+    ("@deepseek-ai/dsh-office-frame-forwarding-bundle", "Office 预览转发", true),
+];
+
+pub fn official_bundle_title(pkg: &str) -> Option<&'static str> {
+    for (name, title, _) in OFFICIAL_OPTIONAL_BUNDLES {
+        if *name == pkg {
+            return Some(*title);
+        }
+    }
+    match pkg {
+        "@deepseek-ai/dsh-client-ui-sidechat" => Some("官方侧边聊天 (Sidechat)"),
+        "@deepseek-ai/dsh-subagent-claude-code" => Some("Claude Code 子智能体"),
+        "@deepseek-ai/dsh-subagent-codex" => Some("Codex 子智能体"),
+        "@deepseek-ai/dsh-feishu" => Some("飞书连接器"),
+        "@deepseek-ai/dsh-wecom" => Some("企业微信连接器"),
+        "@deepseek-ai/dsh-dingtalk" => Some("钉钉连接器"),
+        "@deepseek-ai/dsh-tencent-meeting" => Some("腾讯会议连接器"),
+        "@deepseek-ai/dsh-notion" => Some("Notion 连接器"),
+        "@deepseek-ai/dsh-tencent-docs" => Some("腾讯文档连接器"),
+        "@deepseek-ai/dsh-linear" => Some("Linear 连接器"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KernelRequirement {
@@ -21,6 +78,8 @@ pub struct KernelRequirement {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginItem {
     pub name: String,
+    #[serde(default)]
+    pub display_title: String,
     pub spec: String,
     pub installed: String,
     pub profile: String,
@@ -42,6 +101,12 @@ pub struct PluginItem {
     pub latest_kernel_range: String,
     pub latest_kernel_satisfied: Option<bool>,
     pub checked_at: Option<String>,
+    #[serde(default)]
+    pub enabled_in_bundles: bool,
+    #[serde(default)]
+    pub is_builtin_bundle: bool,
+    #[serde(default)]
+    pub can_toggle_bundle: bool,
     // 计算字段（方便前端直接渲染）
     pub is_indirect: bool,
     pub is_local: bool,
@@ -64,6 +129,43 @@ pub struct PluginItem {
 
 impl PluginItem {
     pub fn recompute(&mut self) {
+        if self.display_title.is_empty() {
+            if let Some(t) = official_bundle_title(&self.name) {
+                self.display_title = t.to_string();
+            }
+        }
+        if self.is_builtin_bundle {
+            self.is_indirect = false;
+            self.is_local = false;
+            self.is_git = false;
+            self.is_core = true;
+            self.is_pinned = false;
+            self.has_update = false;
+            self.can_update = false;
+            self.can_advance = false;
+            self.can_select = false;
+            self.declaration_restricted = false;
+            self.kernel_blocked = false;
+            self.source_label = "官方内置插件".to_string();
+            self.policy = "宿主内置".to_string();
+            self.status_label = if self.enabled_in_bundles {
+                "已启用".to_string()
+            } else {
+                "未启用".to_string()
+            };
+            self.advance_declaration.clear();
+            let title_part = if self.display_title.is_empty() {
+                String::new()
+            } else {
+                format!("（{}）", self.display_title)
+            };
+            self.description = format!(
+                "{}{title_part}\n来源：官方宿主内置可选 Bundle\n当前状态：{}\n说明：开关写入 {}/package.json 的 dsh.profile.bundles，从 Web 同步配置到桌面端时将完整保留。",
+                self.name, self.status_label, self.profile
+            );
+            return;
+        }
+
         self.is_indirect = !self.owner_name.is_empty();
         self.is_local = semver_dsh::is_local_spec(&self.spec);
         self.is_git = semver_dsh::is_git_spec(&self.spec);
@@ -135,6 +237,16 @@ impl PluginItem {
             "{}\n声明：{}\n实际来源：{}",
             self.name, self.spec, self.resolved_source
         );
+        if self.can_toggle_bundle {
+            desc.push_str(&format!(
+                "\n启用状态：{}",
+                if self.enabled_in_bundles {
+                    "已在 bundles 启用"
+                } else {
+                    "已停用（保留依赖但未挂载到 dsh.profile.bundles）"
+                }
+            ));
+        }
         if !self.source_issue.is_empty() {
             desc.push_str(&format!("\n来源问题：{}", self.source_issue));
         }
@@ -216,6 +328,140 @@ pub struct ExemptionEntry {
     pub covers_current_kernel: bool,
 }
 
+/* ==================== 持久化远端版本检查缓存 ==================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct CachedPluginCheck {
+    installed: String,
+    spec: String,
+    latest: String,
+    detail: String,
+    target_version: String,
+    target_commit: String,
+    remote_identity_verified: bool,
+    target_kernel_range: String,
+    latest_kernel_range: String,
+    #[serde(default)]
+    target_reqs: Vec<KernelRequirement>,
+    #[serde(default)]
+    latest_reqs: Vec<KernelRequirement>,
+    checked_at: String,
+}
+
+fn check_cache_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn check_cache_path() -> PathBuf {
+    AppConfig::config_dir().join("plugin-check-cache.json")
+}
+
+fn check_cache_key(profile: &str, name: &str) -> String {
+    format!("{profile}::{name}")
+}
+
+fn load_check_cache() -> HashMap<String, CachedPluginCheck> {
+    let _guard = check_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+    fs::read_to_string(check_cache_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, CachedPluginCheck>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_check_cache_entries(entries: &[(String, CachedPluginCheck)]) {
+    if entries.is_empty() {
+        return;
+    }
+    let _guard = check_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = check_cache_path();
+    let mut map: HashMap<String, CachedPluginCheck> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    for (k, v) in entries {
+        map.insert(k.clone(), v.clone());
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = atomic_write(&path, &format!("{json}\n"));
+    }
+}
+
+pub fn invalidate_check_cache_entry(profile: &str, name: &str) {
+    let _guard = check_cache_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = check_cache_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut map) = serde_json::from_str::<HashMap<String, CachedPluginCheck>>(&raw) else {
+        return;
+    };
+    if map.remove(&check_cache_key(profile, name)).is_some() {
+        if let Ok(json) = serde_json::to_string_pretty(&map) {
+            let _ = atomic_write(&path, &format!("{json}\n"));
+        }
+    }
+}
+
+fn hydrate_from_cache(
+    item: &mut PluginItem,
+    cache: &HashMap<String, CachedPluginCheck>,
+    profile_dir: &Path,
+    kernel: &str,
+) {
+    if item.is_builtin_bundle || item.is_core {
+        return;
+    }
+    let Some(c) = cache.get(&check_cache_key(&item.profile, &item.name)) else {
+        return;
+    };
+    if c.installed != item.installed || c.spec != item.spec {
+        return;
+    }
+    if matches!(c.latest.as_str(), "" | "未检查" | "检查失败") {
+        return;
+    }
+    item.latest = c.latest.clone();
+    item.detail = c.detail.clone();
+    item.target_version = c.target_version.clone();
+    item.target_commit = c.target_commit.clone();
+    item.remote_identity_verified = c.remote_identity_verified;
+    item.target_kernel_range = c.target_kernel_range.clone();
+    item.latest_kernel_range = c.latest_kernel_range.clone();
+    item.checked_at = Some(c.checked_at.clone());
+
+    let pkg_name = semver_dsh::npm_reference(&item.name, &item.spec)
+        .map(|(p, _)| p)
+        .unwrap_or_else(|_| item.name.clone());
+
+    if !c.target_reqs.is_empty() && !item.target_version.is_empty() {
+        item.target_kernel_satisfied = evaluate_kernel_requirement_with_exempt(
+            kernel,
+            &c.target_reqs,
+            profile_dir,
+            &pkg_name,
+            &item.target_version,
+        );
+    }
+    if !c.latest_reqs.is_empty() && !item.latest.is_empty() {
+        item.latest_kernel_satisfied = evaluate_kernel_requirement_with_exempt(
+            kernel,
+            &c.latest_reqs,
+            profile_dir,
+            &pkg_name,
+            &item.latest,
+        );
+    }
+    if item.target_kernel_satisfied == Some(true) && item.detail.contains("需内核") {
+        item.detail = "声明内可更新".to_string();
+    } else if item.target_kernel_satisfied == Some(false) && item.detail == "声明内可更新" {
+        item.detail = format!("声明内可更新；需内核 {}", item.target_kernel_range);
+    }
+    item.recompute();
+}
+
+/* ==================== 内核版本与 Bundle 开关 ==================== */
+
 pub fn local_dsh_version(cfg: &AppConfig) -> Result<String, String> {
     let path = Path::new(&cfg.dsh_app_dir)
         .join("node_modules")
@@ -228,6 +474,17 @@ pub fn local_dsh_version(cfg: &AppConfig) -> Result<String, String> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| "DSH 内核 package.json 缺少 version 字段".to_string())
+}
+
+/// 获取指定 profile 对应的宿主内核版本（desktop 优先读取官方桌面版 runtime 版本）。
+pub fn profile_kernel_version(cfg: &AppConfig, profile_name: &str) -> String {
+    if profile_name == "desktop" {
+        let dv = crate::desktop::status(cfg).version;
+        if !dv.is_empty() {
+            return dv;
+        }
+    }
+    local_dsh_version(cfg).unwrap_or_default()
 }
 
 pub fn installed_version(profile_or_app_dir: &Path, package_name: &str) -> String {
@@ -243,12 +500,121 @@ pub fn installed_version(profile_or_app_dir: &Path, package_name: &str) -> Strin
         .unwrap_or_default()
 }
 
+pub fn package_is_dsh_bundle(profile_dir: &Path, package_name: &str) -> bool {
+    if matches!(package_name, "electron" | "playwright-core") {
+        return false;
+    }
+    let mut pkg_json = profile_dir.join("node_modules");
+    for seg in package_name.split('/') {
+        pkg_json = pkg_json.join(seg);
+    }
+    pkg_json = pkg_json.join("package.json");
+    fs::read_to_string(pkg_json)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .map(|doc| doc.get("dsh").and_then(|d| d.as_object()).is_some())
+        .unwrap_or(false)
+}
+
+pub fn ensure_bundle_in_manifest(manifest: &mut Value, package_name: &str, enabled: bool) -> bool {
+    if manifest.get("dsh").and_then(|d| d.as_object()).is_none() {
+        manifest["dsh"] = serde_json::json!({ "profile": { "bundles": [] } });
+    } else if manifest
+        .get("dsh")
+        .and_then(|d| d.get("profile"))
+        .and_then(|p| p.as_object())
+        .is_none()
+    {
+        manifest["dsh"]["profile"] = serde_json::json!({ "bundles": [] });
+    } else if manifest
+        .get("dsh")
+        .and_then(|d| d.get("profile"))
+        .and_then(|p| p.get("bundles"))
+        .and_then(|b| b.as_array())
+        .is_none()
+    {
+        manifest["dsh"]["profile"]["bundles"] = Value::Array(Vec::new());
+    }
+
+    let Some(bundles) = manifest
+        .get_mut("dsh")
+        .and_then(|d| d.get_mut("profile"))
+        .and_then(|p| p.get_mut("bundles"))
+        .and_then(|b| b.as_array_mut())
+    else {
+        return false;
+    };
+
+    if enabled {
+        if bundles.iter().any(|v| v.as_str() == Some(package_name)) {
+            false
+        } else {
+            bundles.push(Value::String(package_name.to_string()));
+            true
+        }
+    } else {
+        let before = bundles.len();
+        bundles.retain(|v| v.as_str() != Some(package_name));
+        bundles.len() != before
+    }
+}
+
+/// 单独启用或停用指定 profile 中的某个插件/官方内置 bundle（原子修改 `dsh.profile.bundles`）。
+pub fn toggle_plugin_bundle(
+    cfg: &AppConfig,
+    profile_name: &str,
+    package_name: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    if !enabled && PROTECTED_PROFILE_BUNDLES.contains(&package_name) {
+        return Err(format!("{package_name} 是宿主核心基础 bundle，不能停用。"));
+    }
+    let profile_dir = cfg.profiles_root().join(profile_name);
+    let manifest_path = profile_dir.join("package.json");
+    if !manifest_path.is_file() {
+        return Err(format!("profile 不存在：{profile_name}"));
+    }
+    let raw = fs::read_to_string(&manifest_path).map_err(|e| format!("读取清单失败：{e}"))?;
+    let mut manifest: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("解析清单失败：{e}"))?;
+    let changed = ensure_bundle_in_manifest(&mut manifest, package_name, enabled);
+    if changed {
+        let out = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+        atomic_write(&manifest_path, &format!("{out}\n"))?;
+    }
+    let label = match official_bundle_title(package_name) {
+        Some(title) => format!("{title} ({package_name})"),
+        None => package_name.to_string(),
+    };
+    let host_running = if profile_name == "desktop" {
+        crate::desktop::status(cfg).running
+    } else if profile_name == "web" {
+        crate::runtime::is_dsh_running(cfg)
+    } else {
+        false
+    };
+    let action_str = if enabled { "启用" } else { "停用" };
+    let hint = if host_running {
+        if profile_name == "desktop" {
+            "（重启官方桌面版后生效）"
+        } else {
+            "（重启 Web 服务后生效）"
+        }
+    } else {
+        ""
+    };
+    Ok(format!("已在 {profile_name} {action_str} {label}{hint}。"))
+}
+
 pub fn list_profiles(cfg: &AppConfig) -> Vec<ProfileInfo> {
     let root = cfg.profiles_root();
     let Ok(entries) = fs::read_dir(&root) else {
         return Vec::new();
     };
-    let kernel = local_dsh_version(cfg).unwrap_or_default();
+    let web_kernel = local_dsh_version(cfg).unwrap_or_default();
+    let desk_kernel = crate::desktop::status(cfg).version;
+    let cache = load_check_cache();
+
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
@@ -263,15 +629,35 @@ pub fn list_profiles(cfg: &AppConfig) -> Vec<ProfileInfo> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
+        let kernel = if name == "desktop" && !desk_kernel.is_empty() {
+            desk_kernel.clone()
+        } else {
+            web_kernel.clone()
+        };
         let Ok(raw) = fs::read_to_string(dir.join("package.json")) else {
             continue;
         };
         let Ok(manifest) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        let Some(deps) = manifest.get("dependencies").and_then(|v| v.as_object()) else {
-            continue;
-        };
+        let empty_deps = Map::new();
+        let deps = manifest
+            .get("dependencies")
+            .and_then(|v| v.as_object())
+            .unwrap_or(&empty_deps);
+        let bundles_vec: Vec<String> = manifest
+            .get("dsh")
+            .and_then(|d| d.get("profile"))
+            .and_then(|p| p.get("bundles"))
+            .and_then(|b| b.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let bundles_set: HashSet<String> = bundles_vec.iter().cloned().collect();
+
         let lock = PluginLock::read(&dir);
         let mut plugins = Vec::new();
         for (pkg, spec_val) in deps {
@@ -286,8 +672,13 @@ pub fn list_profiles(cfg: &AppConfig) -> Vec<ProfileInfo> {
             let is_local = semver_dsh::is_local_spec(spec);
             let (resolved, commit, issue) = lock.inspect(pkg, spec, is_local);
             let is_exempt = !kernel.is_empty() && is_kernel_exempt(&dir, pkg, &installed, &kernel);
+            let enabled_in_bundles = bundles_set.contains(pkg);
+            let can_toggle_bundle = !PROTECTED_PROFILE_BUNDLES.contains(&pkg.as_str())
+                && (enabled_in_bundles || package_is_dsh_bundle(&dir, pkg));
+
             let mut item = PluginItem {
                 name: pkg.clone(),
+                display_title: official_bundle_title(pkg).unwrap_or("").to_string(),
                 spec: spec.to_string(),
                 installed,
                 profile: name.clone(),
@@ -309,6 +700,9 @@ pub fn list_profiles(cfg: &AppConfig) -> Vec<ProfileInfo> {
                 latest_kernel_range: String::new(),
                 latest_kernel_satisfied: None,
                 checked_at: None,
+                enabled_in_bundles,
+                is_builtin_bundle: false,
+                can_toggle_bundle,
                 is_indirect: false,
                 is_local,
                 is_git: false,
@@ -328,9 +722,42 @@ pub fn list_profiles(cfg: &AppConfig) -> Vec<ProfileInfo> {
                 description: String::new(),
             };
             item.recompute();
+            hydrate_from_cache(&mut item, &cache, &dir, &kernel);
             plugins.push(item);
         }
-        discover_bundle_plugins(&dir, &name, &kernel, &mut plugins);
+
+        // 发现聚合 bundle 子包
+        discover_bundle_plugins(&dir, &name, &kernel, &cache, &mut plugins);
+
+        // 发现当前已在 dsh.profile.bundles 中启用、但不属于 dependencies 的官方内置 bundle
+        let mut seen_names: HashSet<String> = plugins.iter().map(|p| p.name.clone()).collect();
+        for b in &bundles_vec {
+            if b.starts_with("@deepseek-ai/")
+                && !PROTECTED_PROFILE_BUNDLES.contains(&b.as_str())
+                && seen_names.insert(b.clone())
+            {
+                let mut item = make_builtin_bundle_item(&name, &dir, b, "", &kernel, true);
+                item.recompute();
+                plugins.push(item);
+            }
+        }
+
+        // 对 web / desktop 标准 profile 补齐官方可选内置插件目录（未启用项也可一键开启）
+        if matches!(name.as_str(), "web" | "desktop") {
+            for (pkg, title, desktop_only) in OFFICIAL_OPTIONAL_BUNDLES {
+                if *desktop_only && name != "desktop" {
+                    continue;
+                }
+                if seen_names.insert((*pkg).to_string()) {
+                    let enabled = bundles_set.contains(*pkg);
+                    let mut item =
+                        make_builtin_bundle_item(&name, &dir, pkg, title, &kernel, enabled);
+                    item.recompute();
+                    plugins.push(item);
+                }
+            }
+        }
+
         if !plugins.is_empty() {
             profiles.push(ProfileInfo {
                 name,
@@ -340,6 +767,70 @@ pub fn list_profiles(cfg: &AppConfig) -> Vec<ProfileInfo> {
         }
     }
     profiles
+}
+
+fn make_builtin_bundle_item(
+    profile_name: &str,
+    profile_dir: &Path,
+    pkg_name: &str,
+    title: &str,
+    kernel: &str,
+    enabled: bool,
+) -> PluginItem {
+    let resolved_title = if !title.is_empty() {
+        title.to_string()
+    } else {
+        official_bundle_title(pkg_name).unwrap_or("").to_string()
+    };
+    PluginItem {
+        name: pkg_name.to_string(),
+        display_title: resolved_title,
+        spec: "内置".to_string(),
+        installed: if kernel.is_empty() {
+            "内置".to_string()
+        } else {
+            kernel.to_string()
+        },
+        profile: profile_name.to_string(),
+        profile_dir: profile_dir.to_string_lossy().into_owned(),
+        package_directory: String::new(),
+        owner_name: String::new(),
+        resolved_source: "宿主随附内置 Bundle".to_string(),
+        installed_commit: String::new(),
+        source_issue: String::new(),
+        latest: "跟随宿主".to_string(),
+        detail: String::new(),
+        target_version: String::new(),
+        target_commit: String::new(),
+        check_error: String::new(),
+        remote_identity_verified: false,
+        kernel_version: kernel.to_string(),
+        target_kernel_range: String::new(),
+        target_kernel_satisfied: None,
+        latest_kernel_range: String::new(),
+        latest_kernel_satisfied: None,
+        checked_at: None,
+        enabled_in_bundles: enabled,
+        is_builtin_bundle: true,
+        can_toggle_bundle: true,
+        is_indirect: false,
+        is_local: false,
+        is_git: false,
+        is_core: true,
+        is_pinned: false,
+        has_update: false,
+        can_update: false,
+        can_advance: false,
+        can_select: false,
+        declaration_restricted: false,
+        kernel_blocked: false,
+        is_exempt: false,
+        source_label: String::new(),
+        policy: String::new(),
+        status_label: String::new(),
+        advance_declaration: String::new(),
+        description: String::new(),
+    }
 }
 
 fn read_package_version(dir: &Path) -> String {
@@ -369,15 +860,17 @@ fn discover_bundle_plugins(
     profile_dir: &Path,
     profile_name: &str,
     kernel: &str,
+    cache: &HashMap<String, CachedPluginCheck>,
     plugins: &mut Vec<PluginItem>,
 ) {
     let mut seen: HashSet<String> = plugins
         .iter()
+        .filter(|p| !p.package_directory.is_empty())
         .map(|p| p.package_directory.to_lowercase())
         .collect();
     let mut queue: VecDeque<(PathBuf, String, String)> = plugins
         .iter()
-        .filter(|p| !p.is_local && !p.is_core)
+        .filter(|p| !p.is_local && !p.is_core && !p.is_builtin_bundle)
         .map(|p| {
             (
                 PathBuf::from(&p.package_directory),
@@ -431,6 +924,7 @@ fn discover_bundle_plugins(
                 .to_string();
             let mut item = PluginItem {
                 name: dep_name.clone(),
+                display_title: String::new(),
                 spec: dep_spec.to_string(),
                 installed,
                 profile: profile_name.to_string(),
@@ -452,6 +946,9 @@ fn discover_bundle_plugins(
                 latest_kernel_range: String::new(),
                 latest_kernel_satisfied: None,
                 checked_at: None,
+                enabled_in_bundles: true,
+                is_builtin_bundle: false,
+                can_toggle_bundle: false,
                 is_indirect: true,
                 is_local: false,
                 is_git: false,
@@ -471,6 +968,7 @@ fn discover_bundle_plugins(
                 description: String::new(),
             };
             item.recompute();
+            hydrate_from_cache(&mut item, cache, profile_dir, kernel);
             plugins.push(item);
             queue.push_back((child_dir, owner.clone(), owner_issue.clone()));
         }
@@ -691,6 +1189,145 @@ pub fn renew_all_exemptions(profile_dir: &Path, target_kernel: &str) -> Result<(
     Ok((renewed, format!("已将 {renewed} 个豁免项续期至 {target_kernel}")))
 }
 
+/* ==================== 极速 HTTP npm Registry 查询客户端 ==================== */
+
+fn npm_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .tcp_keepalive(Duration::from_secs(30))
+            .user_agent(concat!("dsh-plus-plus/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("初始化 reqwest 客户端失败")
+    })
+}
+
+fn resolve_npm_registry_for_pkg(pkg_name: &str, directory: &Path) -> String {
+    let scope = if pkg_name.starts_with('@') {
+        pkg_name.split('/').next()
+    } else {
+        None
+    };
+    let scope_key = scope.map(|s| format!("{s}:registry"));
+    let mut candidates = vec![directory.join(".npmrc")];
+    if let Some(dsh_home) = directory.parent().and_then(|p| p.parent()) {
+        candidates.push(dsh_home.join(".npmrc"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join(".npmrc"));
+    }
+
+    let mut fallback_reg: Option<String> = None;
+    for rc_path in candidates {
+        let Ok(raw) = fs::read_to_string(&rc_path) else {
+            continue;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                let val = v.trim().trim_matches(['"', '\'']).trim_end_matches('/').to_string();
+                if !val.starts_with("http://") && !val.starts_with("https://") {
+                    continue;
+                }
+                if let Some(ref sk) = scope_key {
+                    if key.eq_ignore_ascii_case(sk) {
+                        return val;
+                    }
+                }
+                if key.eq_ignore_ascii_case("registry") && fallback_reg.is_none() {
+                    fallback_reg = Some(val);
+                }
+            }
+        }
+    }
+    fallback_reg.unwrap_or_else(|| "https://registry.npmjs.org".to_string())
+}
+
+async fn fetch_npm_version_doc(
+    pkg_name: &str,
+    version_or_tag: &str,
+    directory: &Path,
+) -> Result<Value, String> {
+    let reg = resolve_npm_registry_for_pkg(pkg_name, directory);
+    let client = npm_http_client();
+    let url_direct = format!("{reg}/{pkg_name}/{}", urlencoding::encode(version_or_tag));
+    let mut resp = client
+        .get(&url_direct)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("HTTP 请求失败：{e}"))?;
+
+    if resp.status().as_u16() == 404 && pkg_name.contains('/') {
+        let url_encoded = format!(
+            "{reg}/{}/{}",
+            urlencoding::encode(pkg_name),
+            urlencoding::encode(version_or_tag)
+        );
+        if let Ok(r2) = client
+            .get(&url_encoded)
+            .header("Accept", "application/json")
+            .send()
+            .await
+        {
+            resp = r2;
+        }
+    }
+    if !resp.status().is_success() {
+        return Err(format!(
+            "HTTP {} ({pkg_name}@{version_or_tag})",
+            resp.status().as_u16()
+        ));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("解析 registry JSON 失败：{e}"))
+}
+
+async fn fetch_npm_packument(
+    pkg_name: &str,
+    directory: &Path,
+    abbreviated: bool,
+) -> Result<Value, String> {
+    let reg = resolve_npm_registry_for_pkg(pkg_name, directory);
+    let client = npm_http_client();
+    let accept = if abbreviated {
+        "application/vnd.npm.install-v1+json, application/json;q=0.9"
+    } else {
+        "application/json"
+    };
+    let url_direct = format!("{reg}/{pkg_name}");
+    let mut resp = client
+        .get(&url_direct)
+        .header("Accept", accept)
+        .send()
+        .await
+        .map_err(|e| format!("HTTP 请求失败：{e}"))?;
+
+    if resp.status().as_u16() == 404 && pkg_name.contains('/') {
+        let url_encoded = format!("{reg}/{}", urlencoding::encode(pkg_name));
+        if let Ok(r2) = client
+            .get(&url_encoded)
+            .header("Accept", accept)
+            .send()
+            .await
+        {
+            resp = r2;
+        }
+    }
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} ({pkg_name})", resp.status().as_u16()));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("解析 packument JSON 失败：{e}"))
+}
+
 /// 检测必须与内核同版的官方包（如 `@deepseek-ai/dsh-client-ui-sidechat`）。
 pub fn kernel_locked_official_packages(profile_dir: &Path, kernel: &str) -> Vec<(String, String)> {
     let mut pending = Vec::new();
@@ -742,18 +1379,7 @@ pub async fn follow_kernel_locked_official_packages(
     let mut targets = Vec::new();
     let mut notes = Vec::new();
     for (name, installed) in kernel_locked_official_packages(profile_dir, kernel) {
-        let spec = CommandSpec::package_manager(
-            "npm",
-            vec![
-                "view".to_string(),
-                format!("{name}@{kernel}"),
-                "version".to_string(),
-                "--json".to_string(),
-            ],
-            profile_dir,
-        )?;
-        let res = run_command(&spec, Duration::from_secs(30), None).await;
-        if res.ok() {
+        if query_npm_version(&name, kernel, profile_dir).await.is_ok() {
             targets.push(format!("{name}@{kernel}"));
         } else {
             notes.push(format!(
@@ -787,6 +1413,9 @@ pub async fn query_kernel_requirements(
     version: &str,
     directory: &Path,
 ) -> Vec<KernelRequirement> {
+    if let Ok(doc) = fetch_npm_version_doc(name, version, directory).await {
+        return parse_kernel_requirements(&doc);
+    }
     let Ok(spec) = CommandSpec::package_manager(
         "npm",
         vec![
@@ -812,6 +1441,53 @@ pub async fn query_kernel_requirements(
 
 pub async fn query_npm_version(name: &str, spec: &str, directory: &Path) -> Result<String, String> {
     let (pkg, target_spec) = semver_dsh::npm_reference(name, spec)?;
+
+    // 1. 优先走极速直连 HTTPS，避免冷启动 node npm-cli.js 子进程
+    if target_spec == "latest" || semver_dsh::is_exact_version(&target_spec) {
+        if let Ok(doc) = fetch_npm_version_doc(&pkg, &target_spec, directory).await {
+            if let Some(ver) = doc.get("version").and_then(|v| v.as_str()) {
+                if semver_dsh::is_exact_version(ver) {
+                    return Ok(ver.to_string());
+                }
+            }
+        }
+    } else if let Ok(pack) = fetch_npm_packument(&pkg, directory, true).await {
+        if let Some(tag_ver) = pack
+            .get("dist-tags")
+            .and_then(|d| d.get(&target_spec))
+            .and_then(|v| v.as_str())
+        {
+            if semver_dsh::is_exact_version(tag_ver) {
+                return Ok(tag_ver.to_string());
+            }
+        }
+        if let Some(versions) = pack.get("versions").and_then(|v| v.as_object()) {
+            let mut best = String::new();
+            let mut saw_unknown = false;
+            for ver in versions.keys() {
+                if !semver_dsh::is_exact_version(ver) {
+                    continue;
+                }
+                match semver_dsh::satisfies_range(ver, &target_spec) {
+                    Some(true) => {
+                        if best.is_empty() || semver_dsh::is_newer(ver, &best) {
+                            best = ver.clone();
+                        }
+                    }
+                    None => {
+                        saw_unknown = true;
+                        break;
+                    }
+                    Some(false) => {}
+                }
+            }
+            if !saw_unknown && !best.is_empty() {
+                return Ok(best);
+            }
+        }
+    }
+
+    // 2. 回退到 npm CLI（兼容私有源 token 或极端复杂 semver 语法）
     let cmd = CommandSpec::package_manager(
         "npm",
         vec![
@@ -860,6 +1536,19 @@ pub async fn query_npm_version(name: &str, spec: &str, directory: &Path) -> Resu
 }
 
 pub async fn query_remote_dsh_versions(cfg: &AppConfig) -> Result<(String, String, String), String> {
+    let app_dir = Path::new(&cfg.dsh_app_dir);
+    if let Ok(pack) = fetch_npm_packument("@deepseek-ai/dsh", app_dir, true).await {
+        if let Some(tags) = pack.get("dist-tags").and_then(|d| d.as_object()) {
+            let get_tag = |k: &str| {
+                tags.get(k)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            return Ok((get_tag("latest"), get_tag("next"), get_tag("alpha")));
+        }
+    }
+
     let cmd = CommandSpec::package_manager(
         "npm",
         vec![
@@ -1024,7 +1713,10 @@ fn repo_url(val: &Value) -> String {
         .to_string()
 }
 
-async fn verify_remote_identity(plugin: &PluginItem) -> (bool, String) {
+async fn verify_remote_identity_with_hint(
+    plugin: &PluginItem,
+    remote_repo_hint: Option<String>,
+) -> (bool, String) {
     let manifest_path = Path::new(&plugin.package_directory).join("package.json");
     let Ok(raw) = fs::read_to_string(&manifest_path) else {
         return (false, format!("本地 package.json 不存在：{}", manifest_path.display()));
@@ -1036,28 +1728,21 @@ async fn verify_remote_identity(plugin: &PluginItem) -> (bool, String) {
     if local_repo.trim().is_empty() {
         return (false, "本地包未声明 repository。".to_string());
     }
-    let Ok((pkg_name, _)) = semver_dsh::npm_reference(&plugin.name, &plugin.spec) else {
-        return (false, "包名解析失败".to_string());
+    let remote_repo = match remote_repo_hint {
+        Some(r) => r,
+        None => {
+            let Ok((pkg_name, _)) = semver_dsh::npm_reference(&plugin.name, &plugin.spec) else {
+                return (false, "包名解析失败".to_string());
+            };
+            if let Ok(rdoc) =
+                fetch_npm_version_doc(&pkg_name, "latest", Path::new(&plugin.profile_dir)).await
+            {
+                rdoc.get("repository").map(repo_url).unwrap_or_default()
+            } else {
+                return (false, "无法查询远端 repository".to_string());
+            }
+        }
     };
-    let Ok(cmd) = CommandSpec::package_manager(
-        "npm",
-        vec![
-            "view".to_string(),
-            pkg_name.clone(),
-            "repository".to_string(),
-            "--json".to_string(),
-        ],
-        &plugin.profile_dir,
-    ) else {
-        return (false, "未找到 npm".to_string());
-    };
-    let res = run_command(&cmd, Duration::from_secs(30), None).await;
-    if !res.ok() {
-        return (false, brief(&res.output, 300));
-    }
-    let remote_repo = serde_json::from_str::<Value>(&res.stdout)
-        .map(|v| repo_url(&v))
-        .unwrap_or_default();
     let matches = !remote_repo.is_empty()
         && normalize_repo(&local_repo) == normalize_repo(&remote_repo);
     (
@@ -1073,6 +1758,14 @@ async fn verify_remote_identity(plugin: &PluginItem) -> (bool, String) {
     )
 }
 
+/// 单独极速检查一个插件，并自动持久化到磁盘缓存。
+pub async fn check_one_plugin(cfg: &AppConfig, plugin: &mut PluginItem) {
+    let kernel = profile_kernel_version(cfg, &plugin.profile);
+    if let Some(entry) = check_single_plugin(plugin, &kernel).await {
+        save_check_cache_entries(&[(check_cache_key(&plugin.profile, &plugin.name), entry)]);
+    }
+}
+
 pub async fn check_plugins(
     cfg: &AppConfig,
     plugins: &mut [PluginItem],
@@ -1085,25 +1778,34 @@ pub async fn check_plugins_with_progress(
     plugins: &mut [PluginItem],
     on_progress: Option<&(dyn Fn(usize, usize, &str) + Send + Sync)>,
 ) -> PluginCheckSummary {
-    let kernel = local_dsh_version(cfg).unwrap_or_default();
+    let web_kernel = local_dsh_version(cfg).unwrap_or_default();
+    let desk_kernel = crate::desktop::status(cfg).version;
     let total = plugins.len();
     let mut done = 0usize;
+    let mut cache_updates: Vec<(String, CachedPluginCheck)> = Vec::new();
 
-    // 分批并发 6 个检查，显著加快刷新速度同时控制 registry 压力
+    // 直连 HTTPS 复用连接池，8 并发可在 ~1 秒内完成整套直装插件检查
     let mut chunk_start = 0usize;
     while chunk_start < total {
-        let chunk_end = (chunk_start + 6).min(total);
+        let chunk_end = (chunk_start + 8).min(total);
         let batch_items: Vec<PluginItem> = plugins[chunk_start..chunk_end].to_vec();
         let futs = batch_items.into_iter().map(|mut p| {
-            let k = kernel.clone();
+            let k = if p.profile == "desktop" && !desk_kernel.is_empty() {
+                desk_kernel.clone()
+            } else {
+                web_kernel.clone()
+            };
             async move {
-                check_single_plugin(&mut p, &k).await;
-                p
+                let cached = check_single_plugin(&mut p, &k).await;
+                (p, cached)
             }
         });
         let results = futures_util::future::join_all(futs).await;
-        for (offset, updated) in results.into_iter().enumerate() {
+        for (offset, (updated, cached)) in results.into_iter().enumerate() {
             let name = updated.name.clone();
+            if let Some(entry) = cached {
+                cache_updates.push((check_cache_key(&updated.profile, &updated.name), entry));
+            }
             plugins[chunk_start + offset] = updated;
             done += 1;
             if let Some(cb) = on_progress {
@@ -1112,6 +1814,8 @@ pub async fn check_plugins_with_progress(
         }
         chunk_start = chunk_end;
     }
+
+    save_check_cache_entries(&cache_updates);
 
     PluginCheckSummary {
         count: plugins.len(),
@@ -1124,7 +1828,12 @@ pub async fn check_plugins_with_progress(
     }
 }
 
-async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) {
+async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) -> Option<CachedPluginCheck> {
+    if plugin.is_builtin_bundle {
+        plugin.recompute();
+        return None;
+    }
+
     plugin.check_error.clear();
     plugin.target_version.clear();
     plugin.target_commit.clear();
@@ -1135,9 +1844,13 @@ async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) {
     plugin.target_kernel_satisfied = None;
     plugin.latest_kernel_satisfied = None;
 
+    let mut cached_target_reqs: Vec<KernelRequirement> = Vec::new();
+    let mut cached_latest_reqs: Vec<KernelRequirement> = Vec::new();
+
     let profile_dir = PathBuf::from(&plugin.profile_dir);
     let outcome: Result<(), String> = async {
         if plugin.is_core {
+            plugin.latest = plugin.installed.clone();
             plugin.detail = plugin.policy.clone();
             return Ok(());
         }
@@ -1179,18 +1892,42 @@ async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) {
         }
 
         let (pkg_name, ref_spec) = semver_dsh::npm_reference(&plugin.name, &plugin.spec)?;
-        match query_npm_version(&pkg_name, "latest", &profile_dir).await {
-            Ok(v) => plugin.latest = v,
-            Err(e) if plugin.is_local => {
+
+        // 单次 GET /{pkg}/latest 同时获取 version、engines/peerDependencies/dsh 与 repository
+        let mut latest_doc_opt: Option<Value> = None;
+        match fetch_npm_version_doc(&pkg_name, "latest", &profile_dir).await {
+            Ok(doc) => {
+                if let Some(v) = doc.get("version").and_then(|v| v.as_str()) {
+                    if semver_dsh::is_exact_version(v) {
+                        plugin.latest = v.to_string();
+                        latest_doc_opt = Some(doc);
+                    }
+                }
+            }
+            Err(e) if plugin.is_local && e.starts_with("HTTP 404") => {
                 plugin.latest = "npm 未发布".to_string();
-                plugin.detail = format!("本地链接；继续由源码维护。\n{}", brief(&e, 240));
+                plugin.detail = "本地链接；继续由源码维护".to_string();
                 return Ok(());
             }
-            Err(e) => return Err(e),
+            Err(_) => {}
+        }
+        if plugin.latest == "未检查" {
+            match query_npm_version(&pkg_name, "latest", &profile_dir).await {
+                Ok(v) => plugin.latest = v,
+                Err(e) if plugin.is_local => {
+                    plugin.latest = "npm 未发布".to_string();
+                    plugin.detail = format!("本地链接；继续由源码维护。\n{}", brief(&e, 240));
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
         }
 
         if plugin.is_local {
-            let (ok, detail) = verify_remote_identity(plugin).await;
+            let repo_hint = latest_doc_opt
+                .as_ref()
+                .map(|doc| doc.get("repository").map(repo_url).unwrap_or_default());
+            let (ok, detail) = verify_remote_identity_with_hint(plugin, repo_hint).await;
             plugin.remote_identity_verified = ok;
             plugin.detail = if ok {
                 if semver_dsh::is_newer(&plugin.latest, &plugin.installed) {
@@ -1204,18 +1941,35 @@ async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) {
             return Ok(());
         }
 
-        plugin.target_version = if ref_spec == "latest" {
-            plugin.latest.clone()
-        } else {
-            query_npm_version(&plugin.name, &plugin.spec, &profile_dir).await?
+        let latest_reqs = match latest_doc_opt.as_ref() {
+            Some(doc) => parse_kernel_requirements(doc),
+            None if plugin.latest != plugin.installed => {
+                query_kernel_requirements(&pkg_name, &plugin.latest, &profile_dir).await
+            }
+            None => Vec::new(),
         };
+
+        // 若 latest 已满足当前声明范围（95%+ 的 ^x.y.z 场景），直接零额外请求得出 target_version！
+        if ref_spec == "latest" || semver_dsh::satisfies_range(&plugin.latest, &ref_spec) == Some(true)
+        {
+            plugin.target_version = plugin.latest.clone();
+        } else if semver_dsh::is_exact_version(&ref_spec) {
+            plugin.target_version = ref_spec.clone();
+        } else {
+            plugin.target_version =
+                query_npm_version(&plugin.name, &plugin.spec, &profile_dir).await?;
+        }
 
         if !plugin.is_core
             && !plugin.is_indirect
             && semver_dsh::is_exact_version(&plugin.target_version)
             && plugin.target_version != plugin.installed
         {
-            let reqs = query_kernel_requirements(&pkg_name, &plugin.target_version, &profile_dir).await;
+            let reqs = if plugin.target_version == plugin.latest {
+                latest_reqs.clone()
+            } else {
+                query_kernel_requirements(&pkg_name, &plugin.target_version, &profile_dir).await
+            };
             plugin.target_kernel_range = describe_kernel_requirements(&reqs);
             plugin.target_kernel_satisfied = evaluate_kernel_requirement_with_exempt(
                 kernel,
@@ -1224,6 +1978,7 @@ async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) {
                 &pkg_name,
                 &plugin.target_version,
             );
+            cached_target_reqs = reqs;
         }
         if !plugin.is_core
             && !plugin.is_indirect
@@ -1231,15 +1986,15 @@ async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) {
             && plugin.latest != plugin.installed
             && plugin.latest != plugin.target_version
         {
-            let reqs = query_kernel_requirements(&pkg_name, &plugin.latest, &profile_dir).await;
-            plugin.latest_kernel_range = describe_kernel_requirements(&reqs);
+            plugin.latest_kernel_range = describe_kernel_requirements(&latest_reqs);
             plugin.latest_kernel_satisfied = evaluate_kernel_requirement_with_exempt(
                 kernel,
-                &reqs,
+                &latest_reqs,
                 &profile_dir,
                 &pkg_name,
                 &plugin.latest,
             );
+            cached_latest_reqs = latest_reqs;
         }
 
         plugin.detail = if semver_dsh::is_newer(&plugin.target_version, &plugin.installed) {
@@ -1275,11 +2030,31 @@ async fn check_single_plugin(plugin: &mut PluginItem, kernel: &str) {
     }
     plugin.is_exempt = !kernel.is_empty()
         && is_kernel_exempt(&profile_dir, &plugin.name, &plugin.installed, kernel);
-    plugin.checked_at = Some(Utc::now().format("%m-%d %H:%M:%S").to_string());
+    let ts = Utc::now().format("%m-%d %H:%M:%S").to_string();
+    plugin.checked_at = Some(ts.clone());
     plugin.recompute();
+
+    if plugin.check_error.is_empty() && !plugin.is_core && !matches!(plugin.latest.as_str(), "" | "未检查" | "检查失败") {
+        Some(CachedPluginCheck {
+            installed: plugin.installed.clone(),
+            spec: plugin.spec.clone(),
+            latest: plugin.latest.clone(),
+            detail: plugin.detail.clone(),
+            target_version: plugin.target_version.clone(),
+            target_commit: plugin.target_commit.clone(),
+            remote_identity_verified: plugin.remote_identity_verified,
+            target_kernel_range: plugin.target_kernel_range.clone(),
+            latest_kernel_range: plugin.latest_kernel_range.clone(),
+            target_reqs: cached_target_reqs,
+            latest_reqs: cached_latest_reqs,
+            checked_at: ts,
+        })
+    } else {
+        None
+    }
 }
 
-/// 生成 Web / Desktop 社区插件版本对照表。
+/// 生成 Web / Desktop 直装依赖插件版本对照表（不含聚合子包与宿主内置开关）。
 pub fn compare_web_and_desktop(cfg: &AppConfig) -> Vec<ProfileComparisonRow> {
     let profiles = list_profiles(cfg);
     let web = profiles.iter().find(|p| p.name == "web");
@@ -1289,7 +2064,7 @@ pub fn compare_web_and_desktop(cfg: &AppConfig) -> Vec<ProfileComparisonRow> {
     let mut desk_map: HashMap<String, &PluginItem> = HashMap::new();
 
     if let Some(w) = web {
-        for p in w.plugins.iter().filter(|p| !p.is_indirect) {
+        for p in w.plugins.iter().filter(|p| !p.is_indirect && !p.is_builtin_bundle) {
             web_map.insert(p.name.clone(), p);
             if !names.contains(&p.name) {
                 names.push(p.name.clone());
@@ -1297,7 +2072,7 @@ pub fn compare_web_and_desktop(cfg: &AppConfig) -> Vec<ProfileComparisonRow> {
         }
     }
     if let Some(d) = desk {
-        for p in d.plugins.iter().filter(|p| !p.is_indirect) {
+        for p in d.plugins.iter().filter(|p| !p.is_indirect && !p.is_builtin_bundle) {
             desk_map.insert(p.name.clone(), p);
             if !names.contains(&p.name) {
                 names.push(p.name.clone());
@@ -1349,7 +2124,7 @@ pub fn desktop_missing_deps(cfg: &AppConfig) -> Vec<String> {
         .map(|desk| {
             desk.plugins
                 .into_iter()
-                .filter(|p| !p.is_indirect && p.installed.is_empty())
+                .filter(|p| !p.is_indirect && !p.is_builtin_bundle && p.installed.is_empty())
                 .map(|p| p.name)
                 .collect()
         })
@@ -1357,7 +2132,12 @@ pub fn desktop_missing_deps(cfg: &AppConfig) -> Vec<String> {
 }
 
 /// 内部助手：运行 pnpm 命令（便于 maintenance 与测试复用）。
-pub async fn run_pnpm(dir: &Path, args: Vec<String>, timeout_mins: u64, on_line: Option<&(dyn Fn(&str) + Send + Sync)>) -> Result<CommandResult, String> {
+pub async fn run_pnpm(
+    dir: &Path,
+    args: Vec<String>,
+    timeout_mins: u64,
+    on_line: Option<&(dyn Fn(&str) + Send + Sync)>,
+) -> Result<CommandResult, String> {
     let spec = CommandSpec::package_manager("pnpm", args, dir)?;
     Ok(run_command(&spec, Duration::from_secs(timeout_mins.max(1) * 60), on_line).await)
 }

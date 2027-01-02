@@ -182,7 +182,12 @@ pub async fn run_health_checks(cfg: &AppConfig) -> HealthReport {
         add(&ov.level, &profile.name, &ov.title, &ov.detail);
 
         let mut artifact_issues = 0usize;
+        let mut checked_pkg_count = 0usize;
         for plugin in &profile.plugins {
+            if plugin.is_builtin_bundle {
+                continue;
+            }
+            checked_pkg_count += 1;
             if !plugin.source_issue.is_empty() {
                 add("注意", &profile.name, &plugin.name, &plugin.source_issue);
             }
@@ -210,7 +215,7 @@ pub async fn run_health_checks(cfg: &AppConfig) -> HealthReport {
                 "通过",
                 &profile.name,
                 "插件安装与客户端产物",
-                &format!("检查 {} 个已发现包，未发现缺失文件。", profile.plugins.len()),
+                &format!("检查 {checked_pkg_count} 个已发现包，未发现缺失文件。"),
             );
         }
     }

@@ -1,3 +1,16 @@
+# 4.2.0 - 2027-01-02
+
+- **彻底修复桌面端官方插件（机器翻译、代码审查 Forge、官方 SSH 等）下次打开自动关闭的问题**：
+  - 根因定位：官方内置与实验插件开启后只写入 `profiles/desktop/package.json` 的 `dsh.profile.bundles`（代码随宿主 `app.asar` 分发，不在 `dependencies` 中）。旧版 `build_desktop_sync_plan` 在执行「从 Web 同步配置」或「更新并同步桌面」时用 `web` 的 `bundles` 整体覆写了桌面端 `bundles`，导致桌面端单独开启的 `@deepseek-ai/dsh-experimental-cot-translation-bundle`（思维链机器翻译）、`@deepseek-ai/dsh-experimental-forge-bundle`（代码审查 Forge）、`@deepseek-ai/dsh-client-ui-exec-host`（官方远程执行 / SSH）、`@deepseek-ai/dsh-desktop-host` 等全部被冲掉。
+  - 修复策略：`build_desktop_sync_plan` 仅同步第三方社区插件的 `bundles`，**完整保留桌面端原有的全部 `@deepseek-ai/*` 官方 bundle 开关顺序**并确保核心宿主 bundle 齐全；同时修复首次无快照时 `merge_patch_entries` 丢弃桌面端独有 `cordis.patch.yml` 条目（如 `exec-host-ssh-config`）的问题。
+  - 修复 `CommandSpec::package_manager` 硬编码 `npm_config_fetch_timeout=120000` 覆盖用户 `.npmrc` 长超时配置的问题；修复桌面端通过 `pnpm add` 安装新插件后未自动写入 `dsh.profile.bundles` 的问题。
+- **插件管理升级为「单插件独立管理 + 零等待秒开 + 直连 HTTPS 极速检查」**：
+  - **打开即用（~0.2 秒）**：取消切页自动全量锁屏刷新，新增磁盘级检查缓存 `%APPDATA%\dsh-control\plugin-check-cache.json`，切页与重启自动秒级恢复上次远端版本状态与时间戳。
+  - **行级单插件独立控制**：每行直接提供独立的**「查新版」「更新 / 升 x.y.z」「版本…」「启用 / 停用」「卸载」**（及被内核拦截时的**「豁免」**）按钮；采用行级独立 `busyPluginKeys` 状态，单查或切换某一个插件时绝不锁定其他插件行；未检查过的插件直接点「更新」会先在 ~0.2 秒内单查该插件，已是最新则零停服直接提示。
+  - **官方内置开关可视化**：对齐 `@deepseek-ai/dsh-official-bundles`，新增**「官方内置开关」**筛选标签，展示全部 18 项官方宿主内置可选插件（思维链机器翻译、代码审查 Forge、官方远程执行 / SSH、语音输入、语音朗读、自动代码审查、会话时间线等中文名称），支持在 `web` / `desktop` 各自独立一键启用或停用。
+  - **极速检查全部（~2.5 秒 vs 旧版 30–40 秒）**：用复用连接池的 `reqwest` 直连 npm Registry HTTPS（单次 `GET /{pkg}/latest` 同时提取版本、内核要求与仓库信息，本地未发布包 404 即时返回，私有源自动回退 npm CLI），默认跳过无需单独更新的聚合子包，全量检查提速 **15 倍以上**。
+- **验证**：`node --check` 与 `cargo test --lib`（5 组单测 + 18/18 内置 self-test）全过；WebView2 CDP 实机验证通过——插件页 **217 ms 秒开且不锁按钮**、桌面端 9 项已开官方内置插件完整识别、单插件独立查新版期间其余行保持可点、15 项直装插件极速全检仅 **2.53 秒**（0 失败）、控制台 **0 错误 0 异常**。
+
 # 4.1.0 - 2027-01-01
 
 - **插件管理与更新体验重做**：
